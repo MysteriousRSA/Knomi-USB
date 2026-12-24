@@ -1,0 +1,35 @@
+#ifndef DEVICE_CONFIG_H
+#define DEVICE_CONFIG_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct DeviceConfig {
+    uint32_t accent_hex;       // Primary KNOMI accent (default 0xC02F30)
+    uint32_t value_hex;        // Primary value/gold color (default 0xFFD164)
+    uint32_t bed_hex;          // Bed accent color (default 0x38BDF8)
+    uint32_t bg_hex;           // Background color (default 0x000000)
+    uint8_t  brightness;       // Live AW9364 brightness 1..16 (default 16)
+    uint8_t  stale_brightness; // Stale AW9364 brightness 1..16 (default 10)
+    uint8_t  rotation;         // GC9A01 rotation 0..3 (default 0)
+    uint8_t  default_page;     // 0=Auto, 1=Temp Cards, 2=Pro Telemetry
+    bool     use_gifs;         // Play installed LittleFS GIFs when available
+    bool     print_gif;        // Use printing.gif during printing instead of 360% gauge
+};
+
+void device_config_defaults(DeviceConfig &cfg);
+bool device_config_load(DeviceConfig &cfg);
+bool device_config_save(const DeviceConfig &cfg);
+
+// Handles a validated `@K1C,<json>` command, updating `cfg` & persisting if changed.
+// Sets `changed = true` when config was modified and writes framed `@K1CR,...*XXXX\n` to `reply_out`.
+void device_config_handle_command(
+    const char *json_str,
+    DeviceConfig &cfg,
+    bool &changed,
+    char *reply_out,
+    size_t reply_out_size
+);
+
+#endif  // DEVICE_CONFIG_H

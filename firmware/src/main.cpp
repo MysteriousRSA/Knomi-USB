@@ -2,56 +2,109 @@
 #include <esp_log.h>
 #include <lvgl.h>
 
+#include "device_config.h"
 #include "display_hal.h"
+#include "gif_manager.h"
 #include "protocol.h"
 #include "touch_hal.h"
 #include "ui.h"
 
 namespace {
 
-constexpr uint32_t SERIAL_BAUD       = 115200;
-constexpr uint32_t UI_REFRESH_MS     = 33;    // ~30 Hz for smooth KNOMI eye/pulse animations
-constexpr uint32_t HEARTBEAT_MS      = 1000;  // 1 Hz framed @K1R status reply
-constexpr int8_t   BL_LIVE_DEFAULT   = 16;
-constexpr int8_t   BL_STALE_LEVEL    = 10;
+constexpr uint32_t SERIAL_BAUD   = 115200;
+constexpr uint32_t UI_REFRESH_MS = 33;    // ~30 Hz for smooth KNOMI animations
+constexpr uint32_t HEARTBEAT_MS  = 1000;  // 1 Hz framed @K1R status reply
 
 TelemetryState g_state;
+DeviceConfig   g_cfg;
 uint32_t g_last_ui_ms        = 0;
 uint32_t g_last_heartbeat_ms = 0;
-int8_t   g_live_backlight    = BL_LIVE_DEFAULT;
+int8_t   g_override_bl       = -1;
 bool     g_was_stale         = true;
+uint8_t  g_applied_rotation  = 0;
+
+char g_cmd_json[KNOMI_MAX_FRAME_LEN];
+char g_cmd_reply[540];
+
+void apply_hardware_config(bool is_stale) {
+    if (g_cfg.rotation != g_applied_rotation) {
+        display_set_rotation(g_cfg.rotation);
+        g_applied_rotation = g_cfg.rotation;
+    }
+    const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
+        ? g_override_bl
+        : static_cast<int8_t>(g_cfg.brightness);
+    display_set_backlight(is_stale ? static_cast<int8_t>(g_cfg.stale_brightness) : live_bl);
+}
 
 }  // namespace
 
 void setup() {
-    // Keep UART0 free of ESP-IDF log chatter
     esp_log_level_set("*", ESP_LOG_NONE);
 
-    Serial.setRxBufferSize(1024);
+    Serial.setRxBufferSize(2048);
     Serial.begin(SERIAL_BAUD);
 
     protocol_init(g_state);
-    display_hal_init();
-    touch_hal_init();
-    ui_init();
+    gif_manager_init();
+    device_config_load(g_cfg);
 
-    // Render initial NO LINK screen immediately
-    ui_update(g_state, millis(), true);
+    display_hal_init();
+    display_set_rotation(g_cfg.rotation);
+    g_applied_rotation = g_cfg.rotation;
+    display_set_backlight(static_cast<int8_t>(g_cfg.stale_brightness));
+
+    touch_hal_init();
+    ui_init(g_cfg);
+
+    ui_update(g_state, g_cfg, millis(), true);
     lv_timer_handler();
 }
 
 void loop() {
     const uint32_t now = millis();
     bool got_frame = false;
-    bool page_changed = false;
+    bool force_ui = false;
 
     while (Serial.available() > 0) {
         const int ch = Serial.read();
         if (ch < 0) break;
-        if (protocol_feed_byte(static_cast<uint8_t>(ch), now, g_state)) {
+
+        const FrameKind kind = protocol_feed_byte(
+            static_cast<uint8_t>(ch),
+            now,
+            g_state,
+            g_cmd_json,
+            sizeof(g_cmd_json)
+        );
+
+        if (kind == FrameKind::Telemetry) {
             got_frame = true;
-            if (g_state.req_backlight >= 1 && g_state.req_backlight <= 16) {
-                g_live_backlight = g_state.req_backlight;
+            g_override_bl = g_state.req_backlight;
+        } else if (kind == FrameKind::GifCommand) {
+            // Stop active LVGL GIF object safely before overwriting/deleting LittleFS files
+            if (strstr(g_cmd_json, "\"del\"") || strstr(g_cmd_json, "\"end\"")) {
+                ui_stop_gif();
+                force_ui = true;
+            }
+            gif_manager_handle_command(g_cmd_json, g_cmd_reply, sizeof(g_cmd_reply));
+            if (g_cmd_reply[0] != '\0') {
+                Serial.write(reinterpret_cast<const uint8_t *>(g_cmd_reply), strlen(g_cmd_reply));
+            }
+        } else if (kind == FrameKind::ConfigCommand) {
+            bool changed = false;
+            const uint8_t prev_default_page = g_cfg.default_page;
+            device_config_handle_command(g_cmd_json, g_cfg, changed, g_cmd_reply, sizeof(g_cmd_reply));
+            if (changed) {
+                g_override_bl = -1;
+                if (g_cfg.default_page != prev_default_page) {
+                    ui_set_page(g_cfg.default_page);
+                }
+                ui_apply_config(g_cfg);
+                force_ui = true;
+            }
+            if (g_cmd_reply[0] != '\0') {
+                Serial.write(reinterpret_cast<const uint8_t *>(g_cmd_reply), strlen(g_cmd_reply));
             }
         }
     }
@@ -59,22 +112,22 @@ void loop() {
     const TouchAction act = touch_hal_poll(now);
     if (act == TouchAction::SwipeLeft || act == TouchAction::Tap) {
         ui_next_page(1);
-        page_changed = true;
+        force_ui = true;
     } else if (act == TouchAction::SwipeRight) {
         ui_next_page(-1);
-        page_changed = true;
+        force_ui = true;
     }
 
     const bool is_stale = (!g_state.has_data) || ((now - g_state.last_rx_ms) > KNOMI_STALE_TIMEOUT_MS);
 
-    if (is_stale != g_was_stale || got_frame) {
-        display_set_backlight(is_stale ? BL_STALE_LEVEL : g_live_backlight);
+    if (is_stale != g_was_stale || got_frame || force_ui) {
+        apply_hardware_config(is_stale);
         g_was_stale = is_stale;
     }
 
-    if (got_frame || page_changed || (now - g_last_ui_ms) >= UI_REFRESH_MS) {
+    if (got_frame || force_ui || (now - g_last_ui_ms) >= UI_REFRESH_MS) {
         g_last_ui_ms = now;
-        ui_update(g_state, now, is_stale);
+        ui_update(g_state, g_cfg, now, is_stale);
     }
 
     if ((now - g_last_heartbeat_ms) >= HEARTBEAT_MS) {

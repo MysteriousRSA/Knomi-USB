@@ -15,7 +15,7 @@ start() {
         echo "Already running (pid $(cat "$PIDFILE"))"
         return 0
     fi
-    "$DAEMON" "$SCRIPT" --socket "$SOCKET" --serial-vid-pid "$VIDPID" --hz 4 >>"$LOGFILE" 2>&1 &
+    "$DAEMON" "$SCRIPT" --socket "$SOCKET" --serial-vid-pid "$VIDPID" --hz 4 --web-host 0.0.0.0 --web-port 6969 >>"$LOGFILE" 2>&1 &
     echo $! > "$PIDFILE"
 }
 

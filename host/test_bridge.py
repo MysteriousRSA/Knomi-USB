@@ -12,6 +12,12 @@ from knomi_usb_bridge import (
     encode_frame,
     merge_klipper_status,
 )
+from knomi_gifs import (
+    encode_cmd_frame,
+    extract_gif_bytes,
+    normalize_slot_name,
+    parse_framed_reply,
+)
 
 
 class BridgeTests(unittest.TestCase):
@@ -107,6 +113,30 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(int(crc_hex, 16), crc16_ccitt(body.encode("ascii")))
         decoded = json.loads(body[4:])
         self.assertEqual(decoded["st"], "offline")
+
+    def test_knomi_status_macro_activity(self) -> None:
+        cache = {
+            "print_stats": {"state": "standby"},
+            "webhooks": {"state": "ready"},
+            "gcode_macro _KNOMI_STATUS": {"homing": True, "probing": False, "qgling": False},
+        }
+        p = build_telemetry_payload(cache, seq=9, uds_connected=True)
+        self.assertEqual(p.get("act"), "homing")
+
+    def test_gif_c_array_extraction_and_slot_aliases(self) -> None:
+        sample_c = b"const uint8_t gif_standby_map[] = { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00 };"
+        raw = extract_gif_bytes(sample_c, "gif_standby.c")
+        self.assertEqual(raw, b"GIF89a\x01\x00")
+        self.assertEqual(normalize_slot_name("gif_standby.c"), "standby")
+        self.assertEqual(normalize_slot_name("gif_print.c"), "printing")
+        self.assertEqual(normalize_slot_name("gif_printed.c"), "printed")
+
+    def test_cmd_frame_round_trip(self) -> None:
+        line = encode_cmd_frame("@K1CR", {"op": "get", "ok": 1, "accent": "#C02F30"}).decode("ascii").strip()
+        parsed = parse_framed_reply(line, "@K1CR")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["accent"], "#C02F30")
 
 
 if __name__ == "__main__":

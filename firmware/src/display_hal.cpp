@@ -78,6 +78,13 @@ void display_set_backlight(int8_t level) {
     g_backlight_level = level;
 }
 
+void display_set_rotation(uint8_t rot) {
+    g_tft.setRotation(rot & 3U);
+    if (lv_scr_act()) {
+        lv_obj_invalidate(lv_scr_act());
+    }
+}
+
 void display_hal_init() {
     g_tft.begin();
     g_tft.invertDisplay(1);  // Required for KNOMI V2 GC9A01 panel (matches upstream)

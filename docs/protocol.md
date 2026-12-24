@@ -59,7 +59,25 @@ Sent at `4–10 Hz` while the host service is running (recommended default: `4 H
 | `ev` | float | Yes | mm/s (`>0` extruding, `<0` retracting) | `motion_report.live_extruder_velocity` |
 | `a` | float | Yes | mm/s² | `toolhead.max_accel` |
 | `fu` | float | No | mm | `print_stats.filament_used` |
+| `act` | string | No | `homing`, `probing`, `qgling`, `heating_nozzle`, `heating_bed` | Optional `gcode_macro _KNOMI_STATUS` |
 | `bl` | int | No | `1`–`16` | Optional `AW9364` backlight override |
+
+---
+
+## USB-C Configuration (`@K1C,`) & GIF Management (`@K1G,`)
+
+All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,<json>*<CRC16>\n`, max 640 bytes):
+
+- **Device Config (`@K1C,` → `@K1CR,`):**
+  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`)
+  - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately
+  - `{"op":"reset"}` — restores stock KNOMI defaults
+- **GIF Pack Management (`@K1G,` → `@K1GR,`):**
+  - `{"op":"list"}` — returns LittleFS `total`/`used`, `psram` size, and installed `/gifs/<slot>.gif` entries
+  - `{"op":"put","n":"<slot>","s":<bytes>}` — starts atomic temp-file upload
+  - `{"op":"data","i":<chunk_idx>,"d":"<base64>"}` — writes up to 240 raw bytes per CRC-checked chunk
+  - `{"op":"end","n":"<slot>","crc":"<CRC16_HEX>"}` — verifies total size + full-file CRC-16, atomically commits `/gifs/<slot>.gif`, and hot-reloads UI
+  - `{"op":"del","n":"<slot>"}` — deletes `/gifs/<slot>.gif` and reverts immediately to vector UI
 
 ---
 

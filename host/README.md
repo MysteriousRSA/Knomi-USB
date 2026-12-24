@@ -13,9 +13,11 @@ Standalone read-only Klipper UDS → KNOMI V2 USB serial telemetry daemon (`knom
 
 ## Files
 
-- [`knomi_usb_bridge.py`](knomi_usb_bridge.py) — Standalone Linux/Windows bridge daemon
+- [`knomi_usb_bridge.py`](knomi_usb_bridge.py) — Standalone Linux/Windows bridge daemon (with automatic `gcode_macro _KNOMI_STATUS` support)
+- [`knomi_studio.py`](knomi_studio.py) — Browser-based **Knomi-USB Config Studio** UI over USB-C (themes, colors, brightness, rotation, live state preview, GIF pack manager)
+- [`knomi_gifs.py`](knomi_gifs.py) — USB-C GIF & config CLI + client library (supports `.gif` and stock `bigtreetech/KNOMI` `gif_*.c` files)
 - [`bench_sender.py`](bench_sender.py) — Synthetic telemetry generator for Windows/Linux firmware bench tests
-- [`test_bridge.py`](test_bridge.py) — Unit tests (CRC vector, incremental UDS merge, clamping, offline state)
+- [`test_bridge.py`](test_bridge.py) — Unit tests (CRC vector, incremental UDS merge, clamping, `_KNOMI_STATUS`, GIF `.c` extraction, command framing)
 - [`services/knomi-usb.service`](services/knomi-usb.service) — `systemd` unit template (Armbian/Debian/Pi)
 - [`services/S99knomi_usb`](services/S99knomi_usb) — BusyBox/SysV init template (rooted Creality K1 Max)
 

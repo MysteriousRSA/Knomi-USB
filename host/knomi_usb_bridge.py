@@ -8,11 +8,14 @@ Design goals:
 - Non-resetting CH340K serial open (DTR=False, RTS=False, -hupcl).
 - Independent reconnect loops for Klipper UDS and USB serial so unplugging or
   rebooting the display never interrupts an active Klipper print.
+- Optional embedded Config Studio Web UI (`--web-port 6969`) sharing the single
+  open USB-C serial connection cleanly via a lock (zero port contention).
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import errno
 import glob
 import json
@@ -24,6 +27,7 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 from typing import Any, Optional
 
@@ -48,7 +52,7 @@ LOG = logging.getLogger("knomi_usb_bridge")
 
 # Desired read-only Klipper status objects & fields.
 # Only objects actually reported by `objects/list` are subscribed.
-SUBSCRIPTION_SPEC: dict[str, list[str]] = {
+SUBSCRIPTION_SPEC: dict[str, Optional[list[str]]] = {
     "extruder": ["temperature", "target"],
     "heater_bed": ["temperature", "target"],
     "print_stats": ["state", "filament_used", "print_duration"],
@@ -58,6 +62,7 @@ SUBSCRIPTION_SPEC: dict[str, list[str]] = {
     "toolhead": ["max_accel"],
     "webhooks": ["state"],
     "idle_timeout": ["state"],
+    "gcode_macro _KNOMI_STATUS": None,
 }
 
 DEFAULT_SOCKET_CANDIDATES = (
@@ -93,6 +98,36 @@ def encode_frame(payload: dict[str, Any]) -> bytes:
     return f"{body}*{crc:04X}\n".encode("ascii")
 
 
+def encode_prefixed_frame(prefix: str, payload: dict[str, Any]) -> bytes:
+    body = f"{prefix}," + json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    raw = body.encode("ascii")
+    crc = crc16_ccitt(raw)
+    return f"{body}*{crc:04X}\n".encode("ascii")
+
+
+def parse_prefixed_reply(line: str, expected_prefix: str) -> Optional[dict[str, Any]]:
+    idx = line.find(expected_prefix + ",")
+    if idx < 0:
+        return None
+    sub = line[idx:]
+    star = sub.rfind("*")
+    if star <= len(expected_prefix) + 1 or len(sub) < star + 5:
+        return None
+    body = sub[:star]
+    crc_hex = sub[star + 1 : star + 5]
+    try:
+        rx_crc = int(crc_hex, 16)
+    except ValueError:
+        return None
+    if crc16_ccitt(body.encode("ascii")) != rx_crc:
+        return None
+    try:
+        obj = json.loads(body[len(expected_prefix) + 1 :])
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
 def discover_klipper_socket() -> Optional[str]:
     """Find an existing Klipper Unix domain socket path."""
     candidates: list[str] = list(DEFAULT_SOCKET_CANDIDATES)
@@ -113,7 +148,6 @@ def discover_linux_serial_by_vid_pid(vid_pid: str) -> Optional[str]:
     for tty_sys in sorted(glob.glob("/sys/class/tty/ttyUSB*") + glob.glob("/sys/class/tty/ttyACM*")):
         tty_name = os.path.basename(tty_sys)
         dev_path = pathlib.Path(tty_sys, "device").resolve()
-        # Walk up USB parent directories looking for idVendor/idProduct
         for parent in [dev_path] + list(dev_path.parents):
             vid_file = parent / "idVendor"
             pid_file = parent / "idProduct"
@@ -181,6 +215,15 @@ def build_telemetry_payload(
     idle_state = str(idle_timeout.get("state") or "").lower()
     ev_eps = 0.25 if (st != "printing" and idle_state in ("idle", "ready")) else 0.05
 
+    # Optional stock KNOMI Klipper macro compatibility (gcode_macro _KNOMI_STATUS)
+    knomi_macro = status.get("gcode_macro _KNOMI_STATUS", {})
+    activity = ""
+    if uds_connected and isinstance(knomi_macro, dict):
+        for key in ("homing", "probing", "qgling", "heating_nozzle", "heating_bed"):
+            if knomi_macro.get(key):
+                activity = key
+                break
+
     payload: dict[str, Any] = {
         "seq": seq,
         "st": st[:15],
@@ -195,6 +238,8 @@ def build_telemetry_payload(
         "a": round(_safe_float(toolhead.get("max_accel"), 0.0), 0),
         "fu": round(_safe_float(print_stats.get("filament_used"), 0.0), 1),
     }
+    if activity:
+        payload["act"] = activity
     if backlight is not None:
         payload["bl"] = max(1, min(16, int(backlight)))
     return payload
@@ -219,6 +264,7 @@ class KlipperUDSClient:
         self.sock: Optional[socket.socket] = None
         self.rx_buf = bytearray()
         self.status: dict[str, dict[str, Any]] = {}
+        self.info: dict[str, Any] = {}
         self.connected = False
         self.subscribed = False
         self._req_id = 0
@@ -351,6 +397,7 @@ class KlipperUDSClient:
             method = self._pending.pop(rid)
             result = msg.get("result", {})
             if method == "info" and isinstance(result, dict):
+                self.info = result
                 if "state" in result:
                     merge_klipper_status(self.status, {"webhooks": {"state": result["state"]}})
                 LOG.info(
@@ -406,7 +453,6 @@ class NonResettingSerial:
     def close(self) -> None:
         if self._fd is not None:
             try:
-                # Re-ensure HUPCL is cleared before closing so DTR/RTS stay de-asserted
                 if HAS_TERMIOS:
                     attrs = termios.tcgetattr(self._fd)
                     attrs[2] &= ~termios.HUPCL
@@ -444,15 +490,14 @@ class NonResettingSerial:
         fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:
             attrs = termios.tcgetattr(fd)
-            # Raw 8N1, local, no flow control, NO hangup-on-close (-hupcl)
-            attrs[0] = 0  # iflag
-            attrs[1] = 0  # oflag
+            attrs[0] = 0
+            attrs[1] = 0
             attrs[2] = (attrs[2] & ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.HUPCL)) | (
                 termios.CS8 | termios.CREAD | termios.CLOCAL
             )
             if hasattr(termios, "CRTSCTS"):
                 attrs[2] &= ~termios.CRTSCTS
-            attrs[3] = 0  # lflag
+            attrs[3] = 0
             attrs[6][termios.VMIN] = 0
             attrs[6][termios.VTIME] = 0
 
@@ -463,7 +508,6 @@ class NonResettingSerial:
             attrs[5] = baud_const
 
             termios.tcsetattr(fd, termios.TCSANOW, attrs)
-            # De-assert DTR and RTS immediately
             try:
                 fcntl.ioctl(fd, TIOCMBIC, struct.pack("I", TIOCM_DTR | TIOCM_RTS))
             except OSError as exc:
@@ -524,7 +568,7 @@ class NonResettingSerial:
             if self._fd is not None:
                 view = memoryview(frame)
                 written = 0
-                deadline = time.monotonic() + 0.2
+                deadline = time.monotonic() + 0.25
                 while written < len(view):
                     try:
                         n = os.write(self._fd, view[written:])
@@ -582,6 +626,109 @@ class NonResettingSerial:
         return lines
 
 
+class BridgeController:
+    """Thread-safe shared handle allowing the embedded Web UI to manage the live KNOMI over USB-C."""
+
+    def __init__(self, uds: KlipperUDSClient, ser: Optional[NonResettingSerial]) -> None:
+        self.uds = uds
+        self.ser = ser
+        self.serial_lock = threading.RLock()
+        self.last_heartbeat: Optional[dict[str, Any]] = None
+        self.last_payload: Optional[dict[str, Any]] = None
+        self._preview_payload: Optional[dict[str, Any]] = None
+        self._preview_until: float = 0.0
+
+    def set_preview(self, payload: dict[str, Any], duration: float = 8.0) -> None:
+        with self.serial_lock:
+            self._preview_payload = dict(payload)
+            self._preview_until = time.monotonic() + max(1.0, duration)
+
+    def clear_preview(self) -> None:
+        with self.serial_lock:
+            self._preview_payload = None
+            self._preview_until = 0.0
+
+    def active_preview(self, now: float) -> Optional[dict[str, Any]]:
+        with self.serial_lock:
+            if self._preview_payload is not None and now < self._preview_until:
+                return dict(self._preview_payload)
+            self._preview_payload = None
+            return None
+
+    def transact(
+        self,
+        cmd_prefix: str,
+        reply_prefix: str,
+        payload: dict[str, Any],
+        timeout: float = 3.0,
+        retries: int = 2,
+    ) -> dict[str, Any]:
+        if self.ser is None:
+            raise OSError("Bridge is running in --dry-run mode (no serial device)")
+        frame = encode_prefixed_frame(cmd_prefix, payload)
+        with self.serial_lock:
+            if not self.ser.is_open:
+                raise OSError("KNOMI V2 is not plugged in / serial port not open")
+            last_err = "timeout"
+            for attempt in range(retries + 1):
+                for line in self.ser.read_lines():
+                    hb = parse_prefixed_reply(line, "@K1R")
+                    if hb:
+                        self.last_heartbeat = hb
+                if not self.ser.write_frame(frame):
+                    raise OSError("Serial write failed")
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    for line in self.ser.read_lines():
+                        hb = parse_prefixed_reply(line, "@K1R")
+                        if hb:
+                            self.last_heartbeat = hb
+                            continue
+                        rep = parse_prefixed_reply(line, reply_prefix)
+                        if rep is not None:
+                            return rep
+                    time.sleep(0.005)
+                last_err = f"Timed out waiting for {reply_prefix} (attempt {attempt + 1})"
+        raise TimeoutError(last_err)
+
+    def get_config(self) -> dict[str, Any]:
+        return self.transact("@K1C", "@K1CR", {"op": "get"})
+
+    def set_config(self, **fields: Any) -> dict[str, Any]:
+        return self.transact("@K1C", "@K1CR", {"op": "set", **fields})
+
+    def reset_config(self) -> dict[str, Any]:
+        return self.transact("@K1C", "@K1CR", {"op": "reset"})
+
+    def list_gifs(self) -> dict[str, Any]:
+        return self.transact("@K1G", "@K1GR", {"op": "list"})
+
+    def delete_gif(self, slot: str) -> dict[str, Any]:
+        return self.transact("@K1G", "@K1GR", {"op": "del", "n": slot})
+
+    def upload_gif(self, slot: str, gif_bytes: bytes) -> dict[str, Any]:
+        total = len(gif_bytes)
+        file_crc = f"{crc16_ccitt(gif_bytes):04X}"
+        with self.serial_lock:
+            rep = self.transact("@K1G", "@K1GR", {"op": "put", "n": slot, "s": total}, timeout=4.0)
+            if not rep.get("ok"):
+                raise RuntimeError(f"Device rejected GIF upload: {rep}")
+            sent = 0
+            idx = 0
+            while sent < total:
+                chunk = gif_bytes[sent : sent + 240]
+                b64 = base64.b64encode(chunk).decode("ascii")
+                rep = self.transact("@K1G", "@K1GR", {"op": "data", "i": idx, "d": b64}, timeout=3.0, retries=3)
+                if not rep.get("ok"):
+                    raise RuntimeError(f"Chunk {idx} failed: {rep}")
+                sent += len(chunk)
+                idx += 1
+            rep = self.transact("@K1G", "@K1GR", {"op": "end", "n": slot, "crc": file_crc}, timeout=5.0)
+            if not rep.get("ok"):
+                raise RuntimeError(f"GIF commit failed: {rep}")
+            return rep
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Read-only Klipper UDS -> KNOMI V2 USB serial telemetry bridge"
@@ -596,6 +743,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate (default: 115200)")
     parser.add_argument("--hz", type=float, default=4.0, help="Telemetry frame rate in Hz (default: 4.0)")
     parser.add_argument("--backlight", type=int, default=None, help="Optional AW9364 backlight override (1..16)")
+    parser.add_argument("--web-host", default="0.0.0.0", help="Embedded Config Studio bind host (default: 0.0.0.0)")
+    parser.add_argument("--web-port", type=int, default=0, help="Enable embedded Config Studio Web UI on this port (e.g. 6969; 0 disables)")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -633,6 +782,14 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     uds = KlipperUDSClient(args.socket)
     ser = None if args.dry_run else NonResettingSerial(args.serial_port, args.serial_vid_pid, args.baud)
+    ctrl = BridgeController(uds, ser)
+
+    web_server = None
+    if args.web_port > 0 and not args.dry_run:
+        from knomi_studio import start_embedded_web_server
+
+        web_server = start_embedded_web_server(ctrl, host=args.web_host, port=args.web_port)
+        LOG.info("Embedded Knomi-USB Config Studio Web UI listening on http://%s:%d", args.web_host, args.web_port)
 
     period = 1.0 / max(args.hz, 0.5)
     start_t = time.monotonic()
@@ -649,7 +806,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             uds.ensure_connected(now)
             if ser is not None:
-                ser.ensure_open(now)
+                with ctrl.serial_lock:
+                    ser.ensure_open(now)
 
             wait_s = max(0.0, min(0.05, next_tx - now))
             if uds.connected:
@@ -657,25 +815,34 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 time.sleep(wait_s)
 
-            if ser is not None and ser.is_open:
-                for rx_line in ser.read_lines():
-                    if rx_line.startswith("@K1R,"):
-                        LOG.debug("KNOMI heartbeat: %s", rx_line)
+            if ser is not None:
+                with ctrl.serial_lock:
+                    if ser.is_open:
+                        for rx_line in ser.read_lines():
+                            hb = parse_prefixed_reply(rx_line, "@K1R")
+                            if hb:
+                                ctrl.last_heartbeat = hb
+                                LOG.debug("KNOMI heartbeat: %s", rx_line)
 
             now = time.monotonic()
             if now >= next_tx:
-                # Wait briefly on initial connect so first frame carries real subscribed state
                 if uds.connected and not uds.subscribed and (now - start_t) < 1.0:
                     next_tx = now + 0.05
                     continue
 
                 seq += 1
-                payload = build_telemetry_payload(
-                    uds.status,
-                    seq=seq,
-                    uds_connected=uds.connected,
-                    backlight=args.backlight,
-                )
+                preview = ctrl.active_preview(now)
+                if preview is not None:
+                    payload = preview
+                    payload["seq"] = seq
+                else:
+                    payload = build_telemetry_payload(
+                        uds.status,
+                        seq=seq,
+                        uds_connected=uds.connected,
+                        backlight=args.backlight,
+                    )
+                ctrl.last_payload = payload
                 frame = encode_frame(payload)
 
                 if args.dry_run:
@@ -690,14 +857,20 @@ def main(argv: Optional[list[str]] = None) -> int:
                             f"ev={payload['ev']:+5.1f} a={payload['a']:.0f}\n"
                         )
                     sys.stdout.flush()
-                elif ser is not None and ser.is_open:
-                    ser.write_frame(frame)
+                elif ser is not None:
+                    with ctrl.serial_lock:
+                        if ser.is_open:
+                            ser.write_frame(frame)
 
                 next_tx = now + period
     finally:
+        if web_server is not None:
+            web_server.shutdown()
+            web_server.server_close()
         uds.close()
         if ser is not None:
-            ser.close()
+            with ctrl.serial_lock:
+                ser.close()
 
     return 0
 

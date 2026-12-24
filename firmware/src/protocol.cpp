@@ -41,54 +41,83 @@ void copy_str_field(const char *src, char *dst, size_t dst_size, const char *fal
     dst[dst_size - 1] = '\0';
 }
 
-bool process_line(char *line, size_t len, uint32_t now_ms, TelemetryState &state) {
-    // Strip trailing CR/whitespace
+FrameKind process_line(
+    char *line,
+    size_t len,
+    uint32_t now_ms,
+    TelemetryState &state,
+    char *cmd_json_out,
+    size_t cmd_json_size
+) {
     while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
         line[--len] = '\0';
     }
     if (len == 0) {
-        return false;
+        return FrameKind::None;
     }
 
-    // Re-sync if leading noise/bootloader bytes preceded "@K1,"
-    char *start = strstr(line, "@K1,");
+    // Find start of any @K1 frame (@K1, / @K1G, / @K1C,)
+    char *start = strstr(line, "@K1");
     if (!start) {
-        // Ignore non-protocol lines silently (e.g. bootloader or unrelated chatter)
-        return false;
+        return FrameKind::None;
+    }
+
+    FrameKind kind = FrameKind::None;
+    size_t prefix_len = 0;
+    if (strncmp(start, "@K1,", 4) == 0) {
+        kind = FrameKind::Telemetry;
+        prefix_len = 4;
+    } else if (strncmp(start, "@K1G,", 5) == 0) {
+        kind = FrameKind::GifCommand;
+        prefix_len = 5;
+    } else if (strncmp(start, "@K1C,", 5) == 0) {
+        kind = FrameKind::ConfigCommand;
+        prefix_len = 5;
+    } else {
+        return FrameKind::None;
     }
 
     char *star = strrchr(start, '*');
-    if (!star || star <= start + 4) {
+    if (!star || star <= start + prefix_len) {
         state.bad_frames++;
-        return false;
+        return FrameKind::None;
     }
 
     uint16_t rx_crc = 0;
     if (!parse_hex16(star + 1, rx_crc)) {
         state.bad_frames++;
-        return false;
+        return FrameKind::None;
     }
 
     const size_t crc_len = static_cast<size_t>(star - start);
     const uint16_t calc_crc = protocol_crc16_ccitt(reinterpret_cast<const uint8_t *>(start), crc_len);
     if (calc_crc != rx_crc) {
         state.bad_frames++;
-        return false;
+        return FrameKind::None;
     }
 
     *star = '\0';
-    const char *json_str = start + 4;  // right after "@K1,"
+    const char *json_str = start + prefix_len;
+
+    if (kind == FrameKind::GifCommand || kind == FrameKind::ConfigCommand) {
+        if (cmd_json_out && cmd_json_size > 0) {
+            strncpy(cmd_json_out, json_str, cmd_json_size - 1);
+            cmd_json_out[cmd_json_size - 1] = '\0';
+        }
+        return kind;
+    }
 
     StaticJsonDocument<512> doc;
     DeserializationError err = deserializeJson(doc, json_str);
     if (err || !doc.is<JsonObject>()) {
         state.bad_frames++;
-        return false;
+        return FrameKind::None;
     }
 
     state.seq = doc["seq"] | state.seq;
-    copy_str_field(doc["st"] | "", state.print_state, sizeof(state.print_state), "standby");
-    copy_str_field(doc["ks"] | "", state.klipper_state, sizeof(state.klipper_state), "ready");
+    copy_str_field(doc["st"]  | "", state.print_state, sizeof(state.print_state), "standby");
+    copy_str_field(doc["ks"]  | "", state.klipper_state, sizeof(state.klipper_state), "ready");
+    copy_str_field(doc["act"] | "", state.activity, sizeof(state.activity), "");
 
     state.nozzle_temp       = doc["nt"]  | state.nozzle_temp;
     state.nozzle_target     = doc["ntg"] | 0.0f;
@@ -115,7 +144,7 @@ bool process_line(char *line, size_t len, uint32_t now_ms, TelemetryState &state
     state.has_data = true;
     state.last_rx_ms = now_ms;
     state.ok_frames++;
-    return true;
+    return FrameKind::Telemetry;
 }
 
 }  // namespace
@@ -124,6 +153,7 @@ void protocol_init(TelemetryState &state) {
     memset(&state, 0, sizeof(state));
     strncpy(state.print_state, "offline", sizeof(state.print_state) - 1);
     strncpy(state.klipper_state, "disconnected", sizeof(state.klipper_state) - 1);
+    state.activity[0] = '\0';
     state.req_backlight = -1;
     g_rx_len = 0;
     g_rx_overflow = false;
@@ -144,31 +174,37 @@ uint16_t protocol_crc16_ccitt(const uint8_t *data, size_t len) {
     return crc;
 }
 
-bool protocol_feed_byte(uint8_t byte, uint32_t now_ms, TelemetryState &state) {
+FrameKind protocol_feed_byte(
+    uint8_t byte,
+    uint32_t now_ms,
+    TelemetryState &state,
+    char *cmd_json_out,
+    size_t cmd_json_size
+) {
     if (byte == '\n') {
-        bool updated = false;
+        FrameKind res = FrameKind::None;
         if (!g_rx_overflow && g_rx_len > 0) {
             g_rx_buf[g_rx_len] = '\0';
-            updated = process_line(g_rx_buf, g_rx_len, now_ms, state);
+            res = process_line(g_rx_buf, g_rx_len, now_ms, state, cmd_json_out, cmd_json_size);
         } else if (g_rx_overflow) {
             state.bad_frames++;
         }
         g_rx_len = 0;
         g_rx_overflow = false;
-        return updated;
+        return res;
     }
 
     if (g_rx_overflow) {
-        return false;
+        return FrameKind::None;
     }
 
     if (g_rx_len + 1 >= KNOMI_MAX_FRAME_LEN) {
         g_rx_overflow = true;
-        return false;
+        return FrameKind::None;
     }
 
     g_rx_buf[g_rx_len++] = static_cast<char>(byte);
-    return false;
+    return FrameKind::None;
 }
 
 size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, char *out, size_t out_size) {

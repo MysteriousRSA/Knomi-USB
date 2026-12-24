@@ -12,10 +12,17 @@
 #define LV_COLOR_MIX_ROUND_OFS 0
 #define LV_COLOR_CHROMA_KEY lv_color_hex(0x00ff00)
 
-/* Memory settings (fast internal RAM pool; no heavy GIF assets in wired UI) */
-#define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (64U * 1024U)
-#define LV_MEM_ADR 0
+/* Memory settings (8 MB OPI PSRAM pool for full 240x240 LVGL GIF decoding) */
+#define LV_MEM_CUSTOM 1
+#if LV_MEM_CUSTOM == 0
+    #define LV_MEM_SIZE (64U * 1024U)
+    #define LV_MEM_ADR 0
+#else
+    #define LV_MEM_CUSTOM_INCLUDE "lv_psram_alloc.h"
+    #define LV_MEM_CUSTOM_ALLOC   lv_knomi_malloc
+    #define LV_MEM_CUSTOM_FREE    free
+    #define LV_MEM_CUSTOM_REALLOC lv_knomi_realloc
+#endif
 #define LV_MEM_BUF_MAX_NUM 16
 #define LV_MEMCPY_MEMSET_STD 1
 
@@ -128,7 +135,7 @@
 #define LV_USE_CANVAS     0
 #define LV_USE_CHECKBOX   0
 #define LV_USE_DROPDOWN   0
-#define LV_USE_IMG        0
+#define LV_USE_IMG        1
 #define LV_USE_LABEL      1
 #define LV_LABEL_TEXT_SELECTION 0
 #define LV_LABEL_LONG_TXT_HINT  0
@@ -173,7 +180,7 @@
 #define LV_USE_PNG 0
 #define LV_USE_BMP 0
 #define LV_USE_SJPG 0
-#define LV_USE_GIF 0
+#define LV_USE_GIF 1
 #define LV_USE_QRCODE 0
 #define LV_USE_FREETYPE 0
 #define LV_USE_RLOTTIE 0

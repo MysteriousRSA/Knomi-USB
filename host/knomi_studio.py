@@ -28,6 +28,7 @@ from knomi_gifs import (
     KnomiUsbClient,
     extract_gif_bytes,
     list_serial_ports,
+    normalize_gif_for_lvgl,
     normalize_slot_name,
 )
 
@@ -1455,26 +1456,19 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
   const bytes = new Uint8Array(buf);
 
   if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
-    const w = bytes[6] | (bytes[7] << 8);
-    const h = bytes[8] | (bytes[9] << 8);
     if (localGifUrl) URL.revokeObjectURL(localGifUrl);
     localGifUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/gif' }));
     document.getElementById('gifPreviewImg').src = localGifUrl;
     setSimPage(0);
-    if (w > 240 || h > 240) {
-      if (!confirm(`This GIF is ${w}×${h}px (display is 240×240px). Large GIFs may clip or decode slowly. Upload anyway?`)) {
-        return;
-      }
-    }
   }
-  if (bytes.length > 2 * 1024 * 1024) {
-    toast(`File too large (${(bytes.length/1024).toFixed(0)} KB; max 2048 KB)`);
+  if (bytes.length > 8 * 1024 * 1024) {
+    toast(`Source file too large (${(bytes.length/1024/1024).toFixed(1)} MB; max 8 MB before auto-resize)`);
     return;
   }
 
   const msg = document.getElementById('uploadMsg');
   msg.style.color = 'var(--gold)';
-  msg.textContent = `Sending ${file.name} (${(bytes.length/1024).toFixed(1)} KB) to host...`;
+  msg.textContent = `Optimizing & sending ${file.name} (${(bytes.length/1024).toFixed(1)} KB)...`;
   try {
     const url = `/api/gifs/upload?slot=${encodeURIComponent(pendingSlot)}&filename=${encodeURIComponent(file.name)}`;
     const r = await fetch(url, {
@@ -1484,6 +1478,7 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
     });
     const res = await r.json();
     if (!r.ok) throw new Error(res.error || r.statusText);
+    if (res.note) toast(res.note);
     if (activeJobTimer) clearInterval(activeJobTimer);
     activeJobTimer = setInterval(pollTelemetry, 400);
     pollTelemetry();
@@ -1612,7 +1607,19 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                         filename = str(body.get("filename") or f"{slot}.gif")
                         raw = base64.b64decode(str(body.get("data_b64") or ""))
                     gif_bytes = extract_gif_bytes(raw, filename)
-                    self._send_json(HTTPStatus.ACCEPTED, backend.start_upload_gif(slot, gif_bytes))
+                    bg_hex = "#000000"
+                    try:
+                        cur_cfg = backend.snapshot(force=False).get("config") or {}
+                        bg_hex = str(cur_cfg.get("bg") or "#000000")
+                    except Exception:
+                        pass
+                    gif_bytes, conv_note = normalize_gif_for_lvgl(gif_bytes, max_dim=240, bg_hex=bg_hex)
+                    if len(gif_bytes) > 2 * 1024 * 1024:
+                        raise ValueError(f"GIF is still too large after optimization ({len(gif_bytes)//1024} KB; max 2048 KB)")
+                    res = backend.start_upload_gif(slot, gif_bytes)
+                    if conv_note:
+                        res["note"] = conv_note
+                    self._send_json(HTTPStatus.ACCEPTED, res)
                     return
 
                 body = self._read_json()

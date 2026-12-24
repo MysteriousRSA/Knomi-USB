@@ -34,6 +34,7 @@ enum class AutoView : uint8_t {
     Heating,
     Printing,
     Gif,
+    Uploading,
 };
 
 uint8_t g_page = 0;
@@ -316,9 +317,14 @@ bool ensure_gif_playing(const char *slot) {
 
     g_gif_obj = lv_gif_create(g_gif_group);
     lv_gif_set_src(g_gif_obj, dsc);
+    // Guard against LVGL gifdec failing to open the GIF (prevents blank screen!)
+    lv_gif_t *raw_gif = reinterpret_cast<lv_gif_t *>(g_gif_obj);
+    if (!raw_gif || !raw_gif->gif) {
+        ui_stop_gif();
+        return false;
+    }
     lv_obj_center(g_gif_obj);
     g_gif_was_stale = false;
-    // Keep overlays above the GIF
     if (g_gif_stale_bg)  lv_obj_move_foreground(g_gif_stale_bg);
     if (g_gif_temps_lbl) lv_obj_move_foreground(g_gif_temps_lbl);
 
@@ -329,6 +335,10 @@ bool ensure_gif_playing(const char *slot) {
 }
 
 AutoView select_auto_view(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale, const char *&out_gif_slot) {
+    out_gif_slot = nullptr;
+    if (gif_manager_is_uploading()) {
+        return AutoView::Uploading;
+    }
     out_gif_slot = resolve_gif_slot(state, cfg, is_stale);
     if (out_gif_slot != nullptr) {
         return AutoView::Gif;
@@ -549,6 +559,7 @@ void build_page2(lv_obj_t *scr) {
 }
 
 void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms, bool is_stale) {
+    static AutoView s_last_view = AutoView::Face;
     char buf[40];
     const char *gif_slot = nullptr;
     AutoView view = select_auto_view(state, cfg, is_stale, gif_slot);
@@ -563,11 +574,40 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         ui_stop_gif();
     }
 
+    const bool view_changed = (view != s_last_view);
+    s_last_view = view;
+
     set_hidden(g_face_group,  view != AutoView::Face);
-    set_hidden(g_heat_group,  view != AutoView::Heating);
+    set_hidden(g_heat_group,  view != AutoView::Heating && view != AutoView::Uploading);
     set_hidden(g_print_group, view != AutoView::Printing);
     set_hidden(g_gif_group,   view != AutoView::Gif);
     set_hidden(g_p0_arc,      view == AutoView::Gif && !(strcmp(state.print_state, "printing") == 0));
+
+    if (view == AutoView::Uploading) {
+        uint32_t done = 0, total = 1;
+        char slot_name[24] = "";
+        gif_manager_upload_progress(done, total, slot_name, sizeof(slot_name));
+        const float ratio = (total > 0) ? fminf(1.0f, static_cast<float>(done) / static_cast<float>(total)) : 0.0f;
+        const int pct = static_cast<int>(lroundf(ratio * 100.0f));
+
+        if (view_changed) {
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(g_heat_bar, g_col_accent_dk, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(g_heat_bar, g_col_accent, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_grad_color(g_heat_bar, g_col_value, LV_PART_INDICATOR);
+        }
+        set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(ratio * 1000.0f)));
+        set_bar_if_changed(g_heat_bar, pct);
+
+        snprintf(buf, sizeof(buf), "%d%%", pct);
+        set_label_if_changed(g_heat_actual, buf);
+        set_label_if_changed(g_heat_title, "UPDATING GIF");
+        snprintf(buf, sizeof(buf), "%s.gif", slot_name[0] ? slot_name : "file");
+        set_label_if_changed(g_heat_target, buf);
+        return;
+    }
 
     if (view == AutoView::Gif) {
         if (strcmp(state.print_state, "printing") == 0) {

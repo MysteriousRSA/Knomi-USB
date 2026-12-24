@@ -16,8 +16,11 @@ from knomi_usb_bridge import (
     merge_klipper_status,
 )
 from knomi_gifs import (
+    HAS_PIL,
     encode_cmd_frame,
     extract_gif_bytes,
+    inspect_gif_header,
+    normalize_gif_for_lvgl,
     normalize_slot_name,
     parse_framed_reply,
 )
@@ -182,6 +185,59 @@ class BridgeTests(unittest.TestCase):
             self.assertIn("Neon Bench", names)
             self.assertTrue(store.delete(saved["id"]))
             self.assertNotIn("Neon Bench", [p["name"] for p in store.list_all()])
+
+    def test_gif_header_inspection_and_default_pack_compatibility(self) -> None:
+        default_dir = pathlib.Path(__file__).resolve().parent / "default_gifs"
+        for gif_path in sorted(default_dir.glob("*.gif")):
+            raw = gif_path.read_bytes()
+            info = inspect_gif_header(raw)
+            self.assertEqual(info["version"], "GIF89a", gif_path.name)
+            self.assertTrue(info["has_gct"], gif_path.name)
+            self.assertLessEqual(info["width"], 240, gif_path.name)
+            self.assertLessEqual(info["height"], 240, gif_path.name)
+            out, note = normalize_gif_for_lvgl(raw)
+            self.assertEqual(out, raw)
+            self.assertEqual(note, "")
+
+    def test_gif_no_gct_and_oversized_detection_or_conversion(self) -> None:
+        # Minimal valid 1x1 GIF89a with NO Global Color Table (packed byte 0x00) and a Local Color Table
+        no_gct_gif = (
+            b"GIF89a"
+            b"\x01\x00\x01\x00\x00\x00\x00"  # 1x1, packed=0x00 (no GCT!)
+            b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x80"  # image desc 1x1, LCT size=2
+            b"\x00\x00\x00\xff\xff\xff"  # LCT (black, white)
+            b"\x02\x02\x4c\x01\x00"      # LZW data for 1 pixel
+            b"\x3b"                      # trailer
+        )
+        info = inspect_gif_header(no_gct_gif)
+        self.assertEqual(info["version"], "GIF89a")
+        self.assertFalse(info["has_gct"])
+
+        if HAS_PIL:
+            import io
+            from PIL import Image
+
+            converted, note = normalize_gif_for_lvgl(no_gct_gif, max_dim=240, bg_hex="#FFFFFF")
+            cinfo = inspect_gif_header(converted)
+            self.assertEqual(cinfo["version"], "GIF89a")
+            self.assertTrue(cinfo["has_gct"])
+            self.assertIn("no global color table", note)
+
+            # Also verify oversized 320x320 animated GIF gets resized to 240x240 GIF89a+GCT
+            f1 = Image.new("RGBA", (320, 320), (255, 0, 0, 255))
+            f2 = Image.new("RGBA", (320, 320), (0, 255, 0, 255))
+            buf = io.BytesIO()
+            f1.save(buf, format="GIF", save_all=True, append_images=[f2], duration=100, loop=0)
+            resized, rnote = normalize_gif_for_lvgl(buf.getvalue(), max_dim=240, bg_hex="#000000")
+            rinfo = inspect_gif_header(resized)
+            self.assertEqual(rinfo["version"], "GIF89a")
+            self.assertTrue(rinfo["has_gct"])
+            self.assertEqual(rinfo["width"], 240)
+            self.assertEqual(rinfo["height"], 240)
+            self.assertIn("320x320", rnote)
+        else:
+            with self.assertRaises(ValueError):
+                normalize_gif_for_lvgl(no_gct_gif)
 
 
 if __name__ == "__main__":

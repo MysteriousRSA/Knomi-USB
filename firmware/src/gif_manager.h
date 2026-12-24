@@ -9,6 +9,7 @@
 bool gif_manager_init();
 bool gif_manager_ready();
 bool gif_manager_is_uploading();
+void gif_manager_upload_progress(uint32_t &done, uint32_t &total, char *slot_out, size_t slot_out_size);
 
 // Returns true if `/gifs/<slot>.gif` exists on flash.
 bool gif_manager_has_slot(const char *slot);

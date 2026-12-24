@@ -95,6 +95,10 @@ void loop() {
             g_override_bl = g_state.req_backlight;
         } else if (kind == FrameKind::GifCommand) {
             g_fast_until_ms = now + FAST_BURST_MS;
+            // Keep link fresh while host is actively sending GIF chunks so STALE never triggers mid-upload
+            if (g_state.has_data) {
+                g_state.last_rx_ms = now;
+            }
             if (strstr(g_cmd_json, "\"put\"") || strstr(g_cmd_json, "\"del\"") || strstr(g_cmd_json, "\"end\"")) {
                 ui_stop_gif();
                 force_ui = true;
@@ -140,7 +144,8 @@ void loop() {
         force_ui = true;
     }
 
-    const bool is_stale = (!g_state.has_data) || ((now - g_state.last_rx_ms) > KNOMI_STALE_TIMEOUT_MS);
+    const bool uploading = gif_manager_is_uploading();
+    const bool is_stale = (!uploading) && ((!g_state.has_data) || ((now - g_state.last_rx_ms) > KNOMI_STALE_TIMEOUT_MS));
 
     if (is_stale != g_was_stale || got_frame || force_ui) {
         apply_hardware_config(is_stale);

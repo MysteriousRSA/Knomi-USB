@@ -118,6 +118,15 @@ bool gif_manager_is_uploading() {
     return g_up.active;
 }
 
+void gif_manager_upload_progress(uint32_t &done, uint32_t &total, char *slot_out, size_t slot_out_size) {
+    done = static_cast<uint32_t>(g_up.received_size);
+    total = static_cast<uint32_t>(g_up.expected_size);
+    if (slot_out && slot_out_size > 0) {
+        strncpy(slot_out, g_up.slot, slot_out_size - 1);
+        slot_out[slot_out_size - 1] = '\0';
+    }
+}
+
 bool gif_manager_has_slot(const char *slot) {
     if (!g_fs_ready || !is_valid_slot_name(slot)) return false;
     char path[48];
@@ -176,8 +185,8 @@ const lv_img_dsc_t *gif_manager_load_slot(const char *slot) {
     const size_t rd = f.read(buf, sz);
     f.close();
 
-    // Verify GIF87a / GIF89a header
-    if (rd != sz || !(buf[0] == 'G' && buf[1] == 'I' && buf[2] == 'F' && buf[3] == '8')) {
+    // Verify GIF89a header + Global Color Table (strictly required by LVGL gifdec)
+    if (rd != sz || sz < 13 || memcmp(buf, "GIF89a", 6) != 0 || !(buf[10] & 0x80)) {
         free(buf);
         return nullptr;
     }

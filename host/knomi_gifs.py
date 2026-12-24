@@ -11,13 +11,27 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
+import logging
 import pathlib
 import re
+import struct
 import sys
 import threading
 import time
 from typing import Any, Callable, Optional
+
+try:
+    from PIL import Image, ImageSequence  # type: ignore
+
+    HAS_PIL = True
+except ImportError:
+    Image = None
+    ImageSequence = None
+    HAS_PIL = False
+
+LOG = logging.getLogger("knomi_gifs")
 
 try:
     from serial.tools import list_ports  # type: ignore
@@ -93,6 +107,110 @@ def normalize_slot_name(filename_or_slot: str) -> str:
         stripped = stem[4:]
         return SLOT_ALIASES.get(stripped, stripped)
     return stem[:20]
+
+
+def inspect_gif_header(raw: bytes) -> dict[str, Any]:
+    if len(raw) < 13 or raw[:4] != b"GIF8":
+        raise ValueError("Not a valid GIF file")
+    version = raw[:6].decode("ascii", errors="replace")
+    width, height, packed = struct.unpack("<HHB", raw[6:11])
+    has_gct = bool(packed & 0x80)
+    return {"version": version, "width": width, "height": height, "has_gct": has_gct}
+
+
+def normalize_gif_for_lvgl(
+    raw: bytes,
+    max_dim: int = 240,
+    bg_hex: str = "#000000",
+) -> tuple[bytes, str]:
+    """Ensure a GIF is 100% compatible with LVGL's gifdec (GIF89a + Global Color Table + <=240x240).
+
+    Returns (normalized_bytes, note_string). Passes already-compatible <=240x240 GIF89a+GCT untouched.
+    """
+    info = inspect_gif_header(raw)
+    w, h = info["width"], info["height"]
+    needs_fix = (info["version"] != "GIF89a") or (not info["has_gct"]) or (w > max_dim) or (h > max_dim)
+    if not needs_fix:
+        return raw, ""
+
+    reasons = []
+    if info["version"] != "GIF89a":
+        reasons.append(info["version"])
+    if not info["has_gct"]:
+        reasons.append("no global color table")
+    if w > max_dim or h > max_dim:
+        reasons.append(f"{w}x{h}")
+
+    if not HAS_PIL or Image is None or ImageSequence is None:
+        raise ValueError(
+            f"GIF is incompatible with display ({', '.join(reasons)}); install python3-pil on host for auto-conversion."
+        )
+
+    # Parse background color for clean alpha compositing
+    bg_clean = bg_hex.lstrip("#")
+    if len(bg_clean) == 6:
+        bg_rgb = (int(bg_clean[0:2], 16), int(bg_clean[2:4], 16), int(bg_clean[4:6], 16))
+    else:
+        bg_rgb = (0, 0, 0)
+
+    im = Image.open(io.BytesIO(raw))
+    scale = min(1.0, max_dim / max(w, h, 1))
+    tw = max(1, int(round(w * scale)))
+    th = max(1, int(round(h * scale)))
+
+    rgba_frames: list[Any] = []
+    durations: list[int] = []
+    loop = int(im.info.get("loop", 0))
+
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    for frame in ImageSequence.Iterator(im):
+        dur = int(frame.info.get("duration", im.info.get("duration", 80)))
+        durations.append(max(20, dur))
+        fr = frame.convert("RGBA")
+        # Composite onto solid background so disposal/alpha artifacts never leave trails
+        canvas = Image.new("RGBA", fr.size, (*bg_rgb, 255))
+        canvas.alpha_composite(fr)
+        rgb = canvas.convert("RGB")
+        if (tw, th) != rgb.size:
+            rgb = rgb.resize((tw, th), resample)
+        rgba_frames.append(rgb)
+
+    if not rgba_frames:
+        raise ValueError("GIF contains zero decodable frames")
+
+    # Build a single shared 256-color Global Color Table across sampled frames
+    sample_count = min(len(rgba_frames), 8)
+    step = max(1, len(rgba_frames) // sample_count)
+    samples = rgba_frames[::step][:sample_count]
+    strip = Image.new("RGB", (tw * len(samples), th))
+    for i, s in enumerate(samples):
+        strip.paste(s, (i * tw, 0))
+    pal_img = strip.quantize(colors=255, method=Image.Quantize.MEDIANCUT if hasattr(Image, "Quantize") else 0)
+    dither = getattr(Image, "Dither", Image).NONE
+
+    p_frames = [f.quantize(palette=pal_img, dither=dither) for f in rgba_frames]
+
+    buf = io.BytesIO()
+    p_frames[0].save(
+        buf,
+        format="GIF",
+        save_all=True,
+        append_images=p_frames[1:],
+        duration=durations,
+        loop=loop,
+        optimize=True,
+        disposal=1,
+    )
+    out = buf.getvalue()
+
+    # Verify Pillow emitted a Global Color Table (packed byte bit 7)
+    out_info = inspect_gif_header(out)
+    if not out_info["has_gct"] or out_info["version"] != "GIF89a":
+        raise ValueError("Auto-converted GIF still lacks GIF89a Global Color Table")
+
+    note = f"Auto-converted ({', '.join(reasons)}, {len(raw)/1024:.0f} KB -> {tw}x{th} GIF89a+GCT, {len(out)/1024:.0f} KB)"
+    LOG.info("%s", note)
+    return out, note
 
 
 def extract_gif_bytes(data: bytes, filename: str = "") -> bytes:
@@ -359,6 +477,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.cmd == "push":
             path = pathlib.Path(args.file)
             raw = extract_gif_bytes(path.read_bytes(), path.name)
+            raw, note = normalize_gif_for_lvgl(raw)
+            if note:
+                print(note)
             t0 = time.monotonic()
 
             def _prog(done: int, total: int) -> None:
@@ -380,6 +501,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 slot = normalize_slot_name(f.name)
                 try:
                     raw = extract_gif_bytes(f.read_bytes(), f.name)
+                    raw, note = normalize_gif_for_lvgl(raw)
+                    if note:
+                        print(f"{f.name}: {note}")
                 except ValueError as exc:
                     print(f"Skipping {f.name}: {exc}")
                     continue

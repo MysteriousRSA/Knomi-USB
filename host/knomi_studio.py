@@ -760,44 +760,6 @@ class EmbeddedBridgeBackend:
         pack_dir, meta = resolve_gif_pack(pack_id)
         return self.ctrl.start_install_pack(pack_dir, meta["name"], clear_other=True)
 
-    def start_install_pack(self, pack_id: str) -> dict[str, Any]:
-        if self.upload_progress.get("busy"):
-            raise RuntimeError("An upload or restore is already in progress.")
-        pack_dir, meta = resolve_gif_pack(pack_id)
-        gif_files = sorted(pack_dir.glob("*.gif")) if pack_dir.is_dir() else []
-        if not gif_files:
-            raise ValueError(f"Pack '{meta['name']}' contains no .gif files")
-        total = max(1, sum(f.stat().st_size for f in gif_files))
-        self._job_seq += 1
-        jid = self._job_seq
-        self.upload_progress = {
-            "busy": True, "state": "running", "job_id": jid, "slot": "pack",
-            "done": 0, "total": total, "kbps": 0.0,
-            "message": f"Installing '{meta['name']}'...", "error": "",
-        }
-
-        def _worker() -> None:
-            try:
-                with self.lock:
-                    cli = self._require()
-                    for idx, gf in enumerate(gif_files, start=1):
-                        self.upload_progress["message"] = f"[{idx}/{len(gif_files)}] Installing {gf.name}..."
-                        cli.upload_gif(gf.stem, gf.read_bytes())
-                self.upload_progress = {
-                    "busy": False, "state": "done", "job_id": jid, "slot": "pack",
-                    "done": total, "total": total, "kbps": 0.0,
-                    "message": f"Installed '{meta['name']}' ({len(gif_files)} GIFs)!", "error": "",
-                }
-            except Exception as exc:
-                self.upload_progress = {
-                    "busy": False, "state": "error", "job_id": jid, "slot": "pack",
-                    "done": 0, "total": total, "kbps": 0.0,
-                    "message": f"Pack install failed: {exc}", "error": str(exc),
-                }
-
-        threading.Thread(target=_worker, daemon=True).start()
-        return {"started": True, "job_id": jid, "pack": meta["name"], "files": [f.stem for f in gif_files], "total": total}
-
     def delete_gif(self, slot: str) -> dict[str, Any]:
         return self.ctrl.delete_gif(slot)
 

@@ -35,6 +35,7 @@ from knomi_gifs import (
     parse_framed_reply,
 )
 from knomi_studio import (
+    EmbeddedBridgeBackend,
     PresetStore,
     decode_share_payload,
     discover_gif_packs,
@@ -395,6 +396,25 @@ class BridgeTests(unittest.TestCase):
             out, note = normalize_gif_for_lvgl(raw)
             self.assertEqual(out, raw, gp.name)
             self.assertEqual(note, "", gp.name)
+
+    def test_embedded_backend_start_install_pack_delegates(self) -> None:
+        calls: list[tuple[pathlib.Path, str, bool]] = []
+
+        class FakeCtrl:
+            def start_install_pack(
+                self, pack_dir: pathlib.Path, pack_name: str, clear_other: bool = False
+            ) -> dict[str, object]:
+                calls.append((pack_dir, pack_name, clear_other))
+                return {"started": True, "pack": pack_name}
+
+        backend = EmbeddedBridgeBackend(FakeCtrl())
+        res = backend.start_install_pack("boykisser-dark")
+        self.assertEqual(res, {"started": True, "pack": "Boykisser Dark"})
+        self.assertEqual(len(calls), 1)
+        pack_dir, pack_name, clear_other = calls[0]
+        self.assertEqual(pack_dir.name, "boykisser-dark")
+        self.assertEqual(pack_name, "Boykisser Dark")
+        self.assertTrue(clear_other)
 
 
 if __name__ == "__main__":

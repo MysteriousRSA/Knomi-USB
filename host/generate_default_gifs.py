@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Generate lightweight, 100% original MIT-licensed default 240x240 animated GIFs for Knomi-USB.
+"""Generate lightweight, 100% original MIT-licensed Stealth Visor default 240x240 animated GIFs.
 
 Pure Python 3 standard library (no Pillow required) using minimal-code-width LZW GIF89a encoding
-so each 240x240 animation stays ~6-18 KB for fast USB-C installation.
+with a shared 16-color Global Color Table so each 240x240 animation stays ~10-28 KB for fast
+USB-C installation.
+
+Visual language: Knomi-USB Concept AB-1 "Stealth Ring" + Original Concept A Stealth Visor eyes.
 """
 
 from __future__ import annotations
@@ -12,23 +15,31 @@ import pathlib
 import struct
 
 
-# 8-color shared palette (3-bit color table -> tiny LZW compressed frames!)
+# 16-color (4-bit) Stealth Ring palette
 PALETTE: list[tuple[int, int, int]] = [
     (0x00, 0x00, 0x00),  # 0: Jet black background
-    (0xC0, 0x2F, 0x30),  # 1: Crimson accent
-    (0x45, 0x11, 0x12),  # 2: Dark crimson
-    (0xFF, 0xD1, 0x64),  # 3: Warm gold
-    (0xF8, 0xFA, 0xFC),  # 4: Bright white
-    (0x22, 0xC5, 0x5E),  # 5: Emerald green
-    (0x0B, 0x3A, 0x1E),  # 6: Dark green
-    (0x38, 0xBD, 0xF8),  # 7: Cyan/blue
+    (0x0B, 0x0F, 0x17),  # 1: Visor interior fill
+    (0x16, 0x1B, 0x26),  # 2: Dark slate surface
+    (0x26, 0x2E, 0x3D),  # 3: Subtle slate border / dim tick
+    (0x40, 0x4A, 0x5C),  # 4: Visor rim / temple lugs
+    (0x94, 0xA3, 0xB8),  # 5: Muted slate highlight
+    (0xF8, 0xFA, 0xFC),  # 6: Crisp white
+    (0xFB, 0x0E, 0x2A),  # 7: Vivid crimson accent
+    (0x7A, 0x0A, 0x18),  # 8: Soft crimson glow
+    (0x3B, 0x07, 0x10),  # 9: Deep crimson outer glow
+    (0xFF, 0xE4, 0xE8),  # 10: Warm-pale crimson eye core
+    (0x25, 0x63, 0xEB),  # 11: Cobalt blue accent
+    (0x10, 0x2A, 0x63),  # 12: Soft cobalt glow
+    (0xDB, 0xEA, 0xFE),  # 13: Ice-blue eye core
+    (0x22, 0xC5, 0x5E),  # 14: Emerald green accent
+    (0x0B, 0x3A, 0x1E),  # 15: Soft emerald glow
 ]
 
 W = 240
 H = 240
 
 
-def lzw_encode(indices: bytes, min_code_size: int = 3) -> bytes:
+def lzw_encode(indices: bytes, min_code_size: int = 4) -> bytes:
     """Standard GIF variable-length LZW encoder."""
     clear_code = 1 << min_code_size
     eoi_code = clear_code + 1
@@ -78,7 +89,6 @@ def lzw_encode(indices: bytes, min_code_size: int = 3) -> bytes:
     if bit_count > 0:
         out_bytes.append(out_bits & 0xFF)
 
-    # Split into GIF sub-blocks (max 255 bytes each)
     blocks = bytearray([min_code_size])
     for i in range(0, len(out_bytes), 255):
         chunk = out_bytes[i : i + 255]
@@ -89,24 +99,22 @@ def lzw_encode(indices: bytes, min_code_size: int = 3) -> bytes:
 
 
 def write_gif(path: pathlib.Path, frames: list[tuple[bytearray, int]]) -> None:
-    """Write looping GIF89a from list of (240*240 palette-index buffer, delay_cs)."""
+    """Write looping GIF89a with shared 16-color Global Color Table."""
     out = bytearray()
     out.extend(b"GIF89a")
-    # Global color table flag=1, color res=7, sort=0, size=2 (2^(2+1)=8 colors)
-    out.extend(struct.pack("<HHBBB", W, H, 0xF2, 0, 0))
+    # Global color table flag=1, color res=7, sort=0, size=3 (2^(3+1)=16 colors)
+    out.extend(struct.pack("<HHBBB", W, H, 0xF3, 0, 0))
     for r, g, b in PALETTE:
         out.extend((r, g, b))
     # Netscape 2.0 infinite loop extension
     out.extend(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00")
 
     for pixels, delay_cs in frames:
-        # Graphic Control Extension
         out.extend(struct.pack("<BBBBHBB", 0x21, 0xF9, 4, 0x04, delay_cs, 0, 0))
-        # Image Descriptor
         out.extend(struct.pack("<BHHHHB", 0x2C, 0, 0, W, H, 0))
-        out.extend(lzw_encode(bytes(pixels), min_code_size=3))
+        out.extend(lzw_encode(bytes(pixels), min_code_size=4))
 
-    out.append(0x3B)  # Trailer
+    out.append(0x3B)
     path.write_bytes(bytes(out))
 
 
@@ -138,129 +146,271 @@ def draw_ring(fb: bytearray, cx: int, cy: int, r_outer: int, r_inner: int, col: 
                 fb[row + x] = col
 
 
-def draw_rrect(fb: bytearray, x0: int, y0: int, w: int, h: int, r: int, col: int) -> None:
-    r = min(r, w // 2, h // 2)
-    x1, y1 = x0 + w - 1, y0 + h - 1
-    for y in range(max(0, y0), min(H, y1 + 1)):
-        row = y * W
-        for x in range(max(0, x0), min(W, x1 + 1)):
-            dx = 0
-            dy = 0
-            if x < x0 + r:
-                dx = (x0 + r) - x
-            elif x > x1 - r:
-                dx = x - (x1 - r)
-            if y < y0 + r:
-                dy = (y0 + r) - y
-            elif y > y1 - r:
-                dy = y - (y1 - r)
-            if dx * dx + dy * dy <= r * r:
-                fb[row + x] = col
-
-
 def draw_line(fb: bytearray, x0: int, y0: int, x1: int, y1: int, thick: int, col: int) -> None:
     steps = max(abs(x1 - x0), abs(y1 - y0), 1)
-    rad = max(1, thick // 2)
+    rad = max(0, thick // 2)
     for i in range(steps + 1):
         x = int(round(x0 + (x1 - x0) * i / steps))
         y = int(round(y0 + (y1 - y0) * i / steps))
-        draw_circle(fb, x, y, rad, col)
+        if rad == 0:
+            if 0 <= x < W and 0 <= y < H:
+                fb[y * W + x] = col
+        else:
+            draw_circle(fb, x, y, rad, col)
+
+
+def fill_poly(fb: bytearray, pts: list[tuple[float, float]], col: int) -> None:
+    """Scanline polygon fill (pure Python, zero dependencies)."""
+    if len(pts) < 3:
+        return
+    min_y = max(0, int(math.floor(min(p[1] for p in pts))))
+    max_y = min(H - 1, int(math.ceil(max(p[1] for p in pts))))
+    n = len(pts)
+    for y in range(min_y, max_y + 1):
+        yf = y + 0.5
+        xs: list[float] = []
+        j = n - 1
+        for i in range(n):
+            xi, yi = pts[i]
+            xj, yj = pts[j]
+            if (yi <= yf < yj) or (yj <= yf < yi):
+                xs.append(xi + (yf - yi) * (xj - xi) / (yj - yi))
+            j = i
+        xs.sort()
+        row = y * W
+        for k in range(0, len(xs) - 1, 2):
+            x0 = max(0, int(math.ceil(xs[k])))
+            x1 = min(W - 1, int(math.floor(xs[k + 1])))
+            for x in range(x0, x1 + 1):
+                fb[row + x] = col
+
+
+def stroke_poly(fb: bytearray, pts: list[tuple[float, float]], thick: int, col: int) -> None:
+    n = len(pts)
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        draw_line(fb, int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1)), thick, col)
+
+
+def _catmull_rom_closed(pts: list[tuple[float, float]], segs: int = 8) -> list[tuple[float, float]]:
+    n = len(pts)
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        p0 = pts[(i - 1) % n]
+        p1 = pts[i]
+        p2 = pts[(i + 1) % n]
+        p3 = pts[(i + 2) % n]
+        for j in range(segs):
+            t = j / segs
+            t2, t3 = t * t, t * t * t
+            x = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3)
+            y = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+            out.append((x, y))
+    return out
+
+
+# Precompute contoured horizontal Stealth Visor base polygon (centered around cx=120, cy=106)
+_VISOR_REL_CTRL = [
+    (0.0, -17.5),
+    (28.0, -20.5),
+    (49.5, -18.5),
+    (52.5, -3.0),
+    (47.0, 14.5),
+    (27.0, 20.0),
+    (12.0, 15.0),
+    (0.0, 11.5),
+    (-12.0, 15.0),
+    (-27.0, 20.0),
+    (-47.0, 14.5),
+    (-52.5, -3.0),
+    (-49.5, -18.5),
+    (-28.0, -20.5),
+]
+_VISOR_REL = _catmull_rom_closed(_VISOR_REL_CTRL, segs=6)
+
+
+def draw_tick_ring(fb: bytearray, ring_col: int, tick_col: int = 3) -> None:
+    draw_ring(fb, 120, 120, 112, 107, ring_col)
+    for i in range(0, 60, 2):
+        ang = math.radians(i * 6 - 90)
+        major = (i % 5 == 0)
+        r0 = 96 if major else 99
+        r1 = 103
+        x0 = int(round(120 + math.cos(ang) * r0))
+        y0 = int(round(120 + math.sin(ang) * r0))
+        x1 = int(round(120 + math.cos(ang) * r1))
+        y1 = int(round(120 + math.sin(ang) * r1))
+        draw_line(fb, x0, y0, x1, y1, 2 if major else 1, tick_col)
+
+
+def draw_visor(fb: bytearray, cx: int = 120, cy: int = 106) -> None:
+    # Side temple lugs
+    left_lug = [(cx - 56.5, cy - 10), (cx - 62.5, cy - 11.5), (cx - 61.2, cy + 5.5), (cx - 55.8, cy + 7.5)]
+    right_lug = [(cx + 56.5, cy - 10), (cx + 62.5, cy - 11.5), (cx + 61.2, cy + 5.5), (cx + 55.8, cy + 7.5)]
+    fill_poly(fb, left_lug, 1)
+    stroke_poly(fb, left_lug, 2, 4)
+    fill_poly(fb, right_lug, 1)
+    stroke_poly(fb, right_lug, 2, 4)
+
+    poly = [(cx + x, cy + y) for x, y in _VISOR_REL]
+    fill_poly(fb, poly, 1)
+    stroke_poly(fb, poly, 2, 4)
+
+
+def draw_halfmoon_eye(
+    fb: bytearray,
+    cx: int,
+    cy: int,
+    rx: int,
+    ry: int,
+    core_col: int,
+    glow_col: int,
+    outer_glow: int | None = None,
+    happy: bool = False,
+) -> None:
+    if outer_glow is not None:
+        pts_og = _eye_pts(cx, cy + 1, rx + 6, ry + 5, happy)
+        fill_poly(fb, pts_og, outer_glow)
+    pts_g = _eye_pts(cx, cy + 1, rx + 3, ry + 3, happy)
+    fill_poly(fb, pts_g, glow_col)
+    pts_c = _eye_pts(cx, cy, rx, ry, happy)
+    fill_poly(fb, pts_c, core_col)
+
+
+def _eye_pts(cx: int, cy: int, rx: int, ry: int, happy: bool) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    steps = 16
+    for i in range(steps + 1):
+        a = math.pi + math.pi * i / steps
+        pts.append((cx + math.cos(a) * rx, cy + ry * 0.45 + math.sin(a) * ry))
+    if happy:
+        for i in range(1, steps):
+            t = i / steps
+            x = cx + rx * (1.0 - 2.0 * t)
+            y = cy + ry * 0.45 - math.sin(t * math.pi) * (ry * 0.58)
+            pts.append((x, y))
+    else:
+        for i in range(1, steps):
+            t = i / steps
+            x = cx + rx * (1.0 - 2.0 * t)
+            y = cy + ry * 0.45 - math.sin(t * math.pi) * (ry * 0.22)
+            pts.append((x, y))
+    return pts
 
 
 def make_standby() -> list[tuple[bytearray, int]]:
-    # Smooth expressive eyes looking center -> left -> center -> right -> blink
+    # Smooth Stealth Visor idle glance (center -> left -> center -> right -> blink)
     poses = [
-        (0, 52, 1, 70),
-        (-10, 52, 1, 55),
-        (-10, 52, 2, 55),
-        (0, 52, 1, 45),
-        (10, 52, 1, 55),
-        (10, 52, 2, 55),
-        (0, 52, 1, 60),
-        (0, 14, 1, 7),
-        (0, 6, 1, 9),
-        (0, 26, 1, 7),
+        (0, 0, 10, 8, 7, 75),
+        (-6, 0, 10, 8, 7, 55),
+        (-6, 0, 10, 8, 8, 55),
+        (0, 0, 10, 8, 7, 45),
+        (6, 0, 10, 8, 7, 55),
+        (6, 0, 10, 8, 8, 55),
+        (0, 0, 10, 8, 7, 65),
+        (0, 1, 11, 3, 7, 7),
+        (0, 2, 11, 2, 8, 9),
+        (0, 1, 10, 5, 7, 7),
     ]
     frames = []
-    for gx, eh, rcol, cs in poses:
+    for gx, gy, rx, ry, rcol, cs in poses:
         fb = new_frame()
-        draw_ring(fb, 120, 120, 114, 104, rcol)
-        ey = 108 - eh // 2
-        draw_rrect(fb, 84 - 16 + gx, ey, 32, eh, eh // 2, 4)
-        draw_rrect(fb, 156 - 16 + gx, ey, 32, eh, eh // 2, 4)
+        draw_tick_ring(fb, rcol, 3)
+        draw_visor(fb, 120, 112)
+        for ex in (91, 149):
+            draw_halfmoon_eye(fb, ex + gx, 113 + gy, rx, ry, 10, 8, 9 if ry >= 6 else None)
         frames.append((fb, cs))
     return frames
 
 
 def make_homing() -> list[tuple[bytearray, int]]:
-    # Animated pulsing crimson/gold homing target crosshair
+    # Stealth Visor scanning left/right above a pulsing crimson homing reticle
     frames = []
     for i in range(10):
         fb = new_frame()
-        draw_ring(fb, 120, 120, 114, 105, 1)
-        r = 26 + int(28 * (0.5 + 0.5 * math.sin(i * 2 * math.pi / 10)))
-        draw_ring(fb, 120, 120, r, max(2, r - 6), 3)
-        draw_rrect(fb, 117, 46, 6, 148, 3, 4)
-        draw_rrect(fb, 46, 117, 148, 6, 3, 4)
-        draw_circle(fb, 120, 120, 10, 1)
-        draw_circle(fb, 120, 120, 5, 3)
+        draw_tick_ring(fb, 7, 3)
+        draw_visor(fb, 120, 92)
+        gx = int(round(6 * math.sin(i * 2 * math.pi / 10)))
+        for ex in (91, 149):
+            draw_halfmoon_eye(fb, ex + gx, 94, 10, 8, 10, 8, 9)
+        r = 12 + int(10 * (0.5 + 0.5 * math.sin(i * 2 * math.pi / 10)))
+        draw_ring(fb, 120, 162, r, max(2, r - 3), 7)
+        draw_line(fb, 120, 136, 120, 188, 2, 6)
+        draw_line(fb, 94, 162, 146, 162, 2, 6)
+        draw_circle(fb, 120, 162, 4, 6)
         frames.append((fb, 10))
     return frames
 
 
 def make_probing() -> list[tuple[bytearray, int]]:
-    # Animated 3x3 bed mesh probing sweep
-    pts = [(74 + c * 46, 74 + r * 46) for r in range(3) for c in range(3)]
+    # Cobalt Stealth Visor tracking a 3x3 bed probing dot grid
+    pts = [(88 + c * 32, 138 + r * 22) for r in range(3) for c in range(3)]
     frames = []
     for active in range(len(pts)):
         fb = new_frame()
-        draw_ring(fb, 120, 120, 114, 105, 7)
-        # Subtle grid lines
-        for k in (74, 120, 166):
-            draw_rrect(fb, 68, k - 1, 104, 2, 1, 2)
-            draw_rrect(fb, k - 1, 68, 2, 104, 1, 2)
+        draw_tick_ring(fb, 11, 3)
+        draw_visor(fb, 120, 88)
+        col_idx = active % 3
+        gx = (col_idx - 1) * 5
+        for ex in (91, 149):
+            draw_halfmoon_eye(fb, ex + gx, 92, 10, 8, 13, 12)
         for idx, (px, py) in enumerate(pts):
             if idx < active:
-                draw_circle(fb, px, py, 9, 5)
+                draw_circle(fb, px, py, 5, 14)
             elif idx == active:
-                draw_ring(fb, px, py, 16, 11, 3)
-                draw_circle(fb, px, py, 9, 4)
+                draw_ring(fb, px, py, 9, 6, 11)
+                draw_circle(fb, px, py, 4, 6)
             else:
-                draw_circle(fb, px, py, 7, 2)
+                draw_circle(fb, px, py, 3, 4)
         frames.append((fb, 16))
     return frames
 
 
 def make_qgling() -> list[tuple[bytearray, int]]:
-    # Animated gantry bar tilting left -> right -> level green
-    angles = [-18, -10, 0, 10, 18, 10, 0, 0, 0]
+    # Stealth Visor watching a tilting gantry bar level to emerald green
+    angles = [-16, -9, 0, 9, 16, 9, 0, 0, 0]
     frames = []
     for idx, deg in enumerate(angles):
         fb = new_frame()
         leveled = idx >= 6
-        draw_ring(fb, 120, 120, 114, 105, 5 if leveled else 3)
+        draw_tick_ring(fb, 14 if leveled else 11, 3)
+        draw_visor(fb, 120, 90)
+        gx = 0 if deg == 0 else (-5 if deg < 0 else 5)
+        for ex in (91, 149):
+            if leveled:
+                draw_halfmoon_eye(fb, ex, 92, 10, 8, 6, 15, happy=True)
+            else:
+                draw_halfmoon_eye(fb, ex + gx, 92, 10, 8, 13, 12)
         rad = math.radians(deg)
-        dx = int(round(62 * math.cos(rad)))
-        dy = int(round(62 * math.sin(rad)))
-        draw_line(fb, 120 - dx, 120 - dy, 120 + dx, 120 + dy, 12, 5 if leveled else 4)
-        draw_circle(fb, 120 - dx, 120 - dy, 10, 3 if not leveled else 5)
-        draw_circle(fb, 120 + dx, 120 + dy, 10, 3 if not leveled else 5)
-        draw_circle(fb, 120, 120, 8, 1 if not leveled else 4)
+        dx = int(round(46 * math.cos(rad)))
+        dy = int(round(46 * math.sin(rad)))
+        bar_col = 14 if leveled else 6
+        draw_line(fb, 120 - dx, 162 - dy, 120 + dx, 162 + dy, 6, bar_col)
+        draw_circle(fb, 120 - dx, 162 - dy, 6, 14 if leveled else 11)
+        draw_circle(fb, 120 + dx, 162 + dy, 6, 14 if leveled else 11)
+        draw_circle(fb, 120, 162, 4, 6)
         frames.append((fb, 16 if not leveled else 22))
     return frames
 
 
 def make_printed() -> list[tuple[bytearray, int]]:
-    # Celebratory emerald ring + animated checkmark
+    # Happy emerald Stealth Visor + crisp animated checkmark
     frames = []
     for i in range(8):
         fb = new_frame()
-        draw_ring(fb, 120, 120, 114, 102, 5 if i % 2 == 0 else 6)
-        draw_circle(fb, 120, 120, 68, 6)
+        pulse_col = 14 if i % 2 == 0 else 15
+        draw_tick_ring(fb, pulse_col, 3)
+        draw_visor(fb, 120, 94)
+        bob = -2 if i % 2 == 0 else 0
+        for ex in (91, 149):
+            draw_halfmoon_eye(fb, ex, 95 + bob, 11, 9, 6, 14, 15, happy=True)
+        draw_circle(fb, 120, 162, 22, 15)
+        draw_ring(fb, 120, 162, 22, 19, 14)
         if i >= 1:
-            draw_line(fb, 84, 122, 110, 148, 14, 4)
+            draw_line(fb, 108, 162, 117, 171, 4, 6)
         if i >= 2:
-            draw_line(fb, 110, 148, 160, 94, 14, 5 if i % 2 == 0 else 4)
+            draw_line(fb, 117, 171, 134, 152, 4, 6)
         frames.append((fb, 18 if i < 4 else 28))
     return frames
 

@@ -958,6 +958,16 @@ HTML_PAGE = r"""<!doctype html>
           <button class="xs" onclick="copyKnomiMacro()">Copy Macro</button>
         </div>
         <div class="slot-meta">Add to <code>printer.cfg</code> to trigger homing / probing / QGL animations automatically.</div>
+        <details style="margin-top:6px;">
+          <summary class="slot-meta" style="cursor:pointer; color:var(--gold);">View snippet</summary>
+          <pre id="knomiMacroSnippet" style="margin:6px 0 0; padding:8px; background:#0b0f18; border:1px solid var(--border); border-radius:8px; font-size:11px; overflow-x:auto; color:#cbd5e1;">[gcode_macro _KNOMI_STATUS]
+variable_homing: False
+variable_probing: False
+variable_qgling: False
+variable_heating_nozzle: False
+variable_heating_bed: False
+gcode:</pre>
+        </details>
       </div>
     </div>
   </div>
@@ -1328,13 +1338,47 @@ async function deletePreset(id) {
   } catch (e) { toast('Error: ' + e.message); }
 }
 
-async function copyText(txt, okMsg) {
-  try {
-    await navigator.clipboard.writeText(txt);
-    toast(okMsg);
-  } catch (_) {
-    prompt('Copy share string:', txt);
+function legacyExecCopy(txt) {
+  const ta = document.createElement('textarea');
+  ta.value = txt;
+  ta.readOnly = true;
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '0';
+  ta.style.width = '1px';
+  ta.style.height = '1px';
+  ta.style.padding = '0';
+  ta.style.border = 'none';
+  ta.style.outline = 'none';
+  ta.style.boxShadow = 'none';
+  ta.style.background = 'transparent';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, txt.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+function copyText(txt, okMsg) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(txt).then(
+      () => toast(okMsg),
+      () => {
+        if (legacyExecCopy(txt)) toast(okMsg);
+        else prompt('Copy text:', txt);
+      }
+    );
   }
+  if (legacyExecCopy(txt)) {
+    toast(okMsg);
+    return Promise.resolve();
+  }
+  prompt('Copy text:', txt);
+  return Promise.resolve();
 }
 
 async function copyDraftShareCode() {
@@ -1734,15 +1778,16 @@ document.getElementById('fwPicker').addEventListener('change', async (ev) => {
   }
 });
 
-async function copyKnomiMacro() {
-  const macro = `[gcode_macro _KNOMI_STATUS]
+function copyKnomiMacro() {
+  const el = document.getElementById('knomiMacroSnippet');
+  const macro = el ? el.textContent : `[gcode_macro _KNOMI_STATUS]
 variable_homing: False
 variable_probing: False
 variable_qgling: False
 variable_heating_nozzle: False
 variable_heating_bed: False
 gcode:`;
-  await copyText(macro, 'Copied _KNOMI_STATUS macro snippet!');
+  copyText(macro, 'Copied _KNOMI_STATUS macro snippet!');
 }
 
 // Check if page was opened with a shared preset link (?preset=KNOMI1:...)

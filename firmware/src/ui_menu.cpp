@@ -689,7 +689,7 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
         lv_obj_add_event_cb(b, on_dial_step, LV_EVENT_LONG_PRESSED_REPEAT, &d);
         return b;
     };
-    d.btn_minus = make_step("\xE2\x88\x92", -64, &d.lbl_minus);
+    d.btn_minus = make_step("-", -64, &d.lbl_minus);
     d.btn_plus  = make_step("+",             64, &d.lbl_plus);
 
     auto make_pre = [&](const char *txt, int16_t x, lv_obj_t **out_lbl) -> lv_obj_t * {
@@ -1181,7 +1181,7 @@ void build_page4_settings() {
     g_p4_layer = make_sublayer(g_pages_root);
     g_p4_title = make_lbl(g_p4_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -80, "SETTINGS");
 
-    make_pill(g_p4_layer, 34, 28, -58, -48, "\xE2\x88\x92", &lv_font_montserrat_16, 3, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
+    make_pill(g_p4_layer, 34, 28, -58, -48, "-", &lv_font_montserrat_16, 3, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
     g_set_bl_val = make_lbl(g_p4_layer, &lv_font_montserrat_14, g_col_text, LV_ALIGN_CENTER, 0, -48, "BL 16");
     make_pill(g_p4_layer, 34, 28,  58, -48, "+",              &lv_font_montserrat_16, 0, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(1)));
 

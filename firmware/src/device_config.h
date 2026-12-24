@@ -24,11 +24,13 @@ bool device_config_load(DeviceConfig &cfg);
 bool device_config_save(const DeviceConfig &cfg);
 
 // Handles a validated `@K1C,<json>` command, updating `cfg` & persisting if changed.
-// Sets `changed = true` when config was modified and writes framed `@K1CR,...*XXXX\n` to `reply_out`.
+// Sets `changed = true` when config was modified, `reboot_requested = true` on reboot/factory_reset,
+// and writes framed `@K1CR,...*XXXX\n` to `reply_out`.
 void device_config_handle_command(
     const char *json_str,
     DeviceConfig &cfg,
     bool &changed,
+    bool &reboot_requested,
     char *reply_out,
     size_t reply_out_size
 );

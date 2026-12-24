@@ -222,6 +222,25 @@ class KnomiUsbClient:
     def reset_config(self) -> dict[str, Any]:
         return self._transact("@K1C", "@K1CR", {"op": "reset"})
 
+    def reboot_device(self) -> dict[str, Any]:
+        try:
+            rep = self._transact("@K1C", "@K1CR", {"op": "reboot"}, timeout=2.0, retries=0)
+            self.last_heartbeat = None
+            return {"ok": 1, "method": "soft", "reply": rep}
+        except Exception:
+            return self.hard_reset_device()
+
+    def hard_reset_device(self) -> dict[str, Any]:
+        with self._lock:
+            self._ser.pulse_hardware_reset(0.12)
+            self.last_heartbeat = None
+        return {"ok": 1, "method": "hard_rts"}
+
+    def factory_reset_device(self) -> dict[str, Any]:
+        rep = self._transact("@K1C", "@K1CR", {"op": "factory_reset"}, timeout=5.0, retries=0)
+        self.last_heartbeat = None
+        return {"ok": 1, "method": "factory_reset", "reply": rep}
+
     def list_gifs(self) -> dict[str, Any]:
         return self._transact("@K1G", "@K1GR", {"op": "list"})
 
@@ -316,6 +335,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_cr = sub.add_parser("config-reset", help="Reset device config to defaults")
     p_cr.add_argument("--port", default="COM7")
 
+    p_rb = sub.add_parser("reboot", help="Soft reboot display (falls back to hardware RTS reset)")
+    p_rb.add_argument("--port", default="COM7")
+
+    p_hr = sub.add_parser("hard-reset", help="Hardware CHIP_PU reset via CH340K RTS pulse")
+    p_hr.add_argument("--port", default="COM7")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "ports":
@@ -367,6 +392,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
         if args.cmd == "config-reset":
             print(json.dumps(cli.reset_config(), indent=2))
+            return 0
+        if args.cmd == "reboot":
+            print(json.dumps(cli.reboot_device(), indent=2))
+            return 0
+        if args.cmd == "hard-reset":
+            print(json.dumps(cli.hard_reset_device(), indent=2))
             return 0
         if args.cmd == "config-set":
             fields: dict[str, Any] = {}

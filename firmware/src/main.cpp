@@ -106,9 +106,13 @@ void loop() {
         } else if (kind == FrameKind::ConfigCommand) {
             g_fast_until_ms = now + FAST_BURST_MS;
             bool changed = false;
+            bool reboot_requested = false;
             const uint8_t prev_default_page = g_cfg.default_page;
-            device_config_handle_command(g_cmd_json, g_cfg, changed, g_cmd_reply, sizeof(g_cmd_reply));
-            if (changed) {
+            if (strstr(g_cmd_json, "\"factory_reset\"")) {
+                ui_stop_gif();
+            }
+            device_config_handle_command(g_cmd_json, g_cfg, changed, reboot_requested, g_cmd_reply, sizeof(g_cmd_reply));
+            if (changed && !reboot_requested) {
                 g_override_bl = -1;
                 if (g_cfg.default_page != prev_default_page) {
                     ui_set_page(g_cfg.default_page);
@@ -118,6 +122,11 @@ void loop() {
             }
             if (g_cmd_reply[0] != '\0') {
                 Serial.write(reinterpret_cast<const uint8_t *>(g_cmd_reply), strlen(g_cmd_reply));
+                Serial.flush();
+            }
+            if (reboot_requested) {
+                delay(80);
+                ESP.restart();
             }
         }
     }

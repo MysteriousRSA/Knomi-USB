@@ -387,6 +387,18 @@ class StandaloneBackend:
         with self.lock:
             return self._require().reset_config()
 
+    def reboot_device(self) -> dict[str, Any]:
+        with self.lock:
+            return self._require().reboot_device()
+
+    def hard_reset_device(self) -> dict[str, Any]:
+        with self.lock:
+            return self._require().hard_reset_device()
+
+    def factory_reset_device(self) -> dict[str, Any]:
+        with self.lock:
+            return self._require().factory_reset_device()
+
     def preview(self, preset: str) -> dict[str, Any]:
         with self.lock:
             cli = self._require()
@@ -480,6 +492,15 @@ class EmbeddedBridgeBackend:
 
     def reset_config(self) -> dict[str, Any]:
         return self.ctrl.reset_config()
+
+    def reboot_device(self) -> dict[str, Any]:
+        return self.ctrl.reboot_device()
+
+    def hard_reset_device(self) -> dict[str, Any]:
+        return self.ctrl.hard_reset_device()
+
+    def factory_reset_device(self) -> dict[str, Any]:
+        return self.ctrl.factory_reset_device()
 
     def preview(self, preset: str) -> dict[str, Any]:
         if preset not in PREVIEW_PRESETS:
@@ -711,6 +732,11 @@ HTML_PAGE = r"""<!doctype html>
         <div class="row" style="margin-top:12px;">
           <button class="primary" onclick="saveConfig()">Apply &amp; Save to Display</button>
           <button class="danger" onclick="resetConfig()">Reset Defaults</button>
+        </div>
+        <div class="row" style="margin-top:8px; padding-top:10px; border-top:1px solid var(--border);">
+          <button onclick="rebootDevice()">Reboot Display</button>
+          <button onclick="hardResetDevice()" title="Hardware CHIP_PU reset via USB RTS pin (works even if frozen)">Hard Reset (RTS)</button>
+          <button class="danger" onclick="factoryResetDevice()">Factory Reset</button>
         </div>
       </div>
 
@@ -1278,6 +1304,35 @@ async function resetConfig() {
   } catch (e) { toast('Error: ' + e.message); }
 }
 
+async function rebootDevice() {
+  if (!connected) return toast('Display is not connected');
+  try {
+    const res = await api('/api/device/reboot', {});
+    toast(`Rebooting display (${res.method})...`);
+    setTimeout(() => loadFullState(true), 2200);
+  } catch (e) { toast('Reboot error: ' + e.message); }
+}
+
+async function hardResetDevice() {
+  if (!connected) return toast('Display is not connected');
+  try {
+    await api('/api/device/hard-reset', {});
+    toast('Hardware RTS reset pulsed — display rebooting...');
+    setTimeout(() => loadFullState(true), 2200);
+  } catch (e) { toast('Hard reset error: ' + e.message); }
+}
+
+async function factoryResetDevice() {
+  if (!connected) return toast('Display is not connected');
+  if (!confirm('Factory reset will wipe ALL uploaded GIFs and saved display settings, then reboot. Continue?')) return;
+  try {
+    await api('/api/device/factory-reset', {});
+    setDirty(false);
+    toast('Factory reset complete — display rebooting...');
+    setTimeout(() => loadFullState(true), 2800);
+  } catch (e) { toast('Factory reset error: ' + e.message); }
+}
+
 async function pushSelectedPreview() {
   if (!connected) return toast('Display is not connected');
   const st = document.getElementById('simStateSel').value;
@@ -1464,6 +1519,15 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     return
                 if route == "/api/config/reset":
                     self._send_json(HTTPStatus.OK, backend.reset_config())
+                    return
+                if route == "/api/device/reboot":
+                    self._send_json(HTTPStatus.OK, backend.reboot_device())
+                    return
+                if route == "/api/device/hard-reset":
+                    self._send_json(HTTPStatus.OK, backend.hard_reset_device())
+                    return
+                if route == "/api/device/factory-reset":
+                    self._send_json(HTTPStatus.OK, backend.factory_reset_device())
                     return
                 if route == "/api/preview":
                     preset = str(body.get("preset") or "standby")

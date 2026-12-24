@@ -171,10 +171,12 @@ void device_config_handle_command(
     const char *json_str,
     DeviceConfig &cfg,
     bool &changed,
+    bool &reboot_requested,
     char *reply_out,
     size_t reply_out_size
 ) {
     changed = false;
+    reboot_requested = false;
     reply_out[0] = '\0';
 
     StaticJsonDocument<512> doc;
@@ -186,6 +188,37 @@ void device_config_handle_command(
     const char *op = doc["op"] | "get";
     if (strcmp(op, "get") == 0) {
         format_cfg_reply(cfg, "get", true, reply_out, reply_out_size);
+        return;
+    }
+    if (strcmp(op, "reboot") == 0) {
+        reboot_requested = true;
+        format_cfg_reply(cfg, "reboot", true, reply_out, reply_out_size);
+        return;
+    }
+    if (strcmp(op, "factory_reset") == 0) {
+        if (gif_manager_ready()) {
+            File dir = LittleFS.open("/gifs");
+            if (dir && dir.isDirectory()) {
+                File entry = dir.openNextFile();
+                while (entry) {
+                    String p = String(entry.path());
+                    entry.close();
+                    if (p.length() > 0) {
+                        LittleFS.remove(p);
+                    }
+                    entry = dir.openNextFile();
+                }
+                dir.close();
+            }
+            if (LittleFS.exists(CONFIG_PATH)) {
+                LittleFS.remove(CONFIG_PATH);
+            }
+        }
+        device_config_defaults(cfg);
+        device_config_save(cfg);
+        changed = true;
+        reboot_requested = true;
+        format_cfg_reply(cfg, "factory_reset", true, reply_out, reply_out_size);
         return;
     }
     if (strcmp(op, "reset") == 0) {

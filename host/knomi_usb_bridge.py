@@ -70,6 +70,7 @@ DEFAULT_SOCKET_CANDIDATES = (
     "/run/klipper/api",
 )
 
+TIOCMBIS = 0x5416
 TIOCMBIC = 0x5417
 TIOCM_DTR = 0x002
 TIOCM_RTS = 0x004
@@ -462,6 +463,26 @@ class NonResettingSerial:
         else:
             time.sleep(min(0.002, timeout))
 
+    def pulse_hardware_reset(self, pulse_s: float = 0.12) -> None:
+        """Pulse CH340K RTS# (with DTR# low) to trigger CHIP_PU hardware reset into normal flash boot."""
+        if not self.is_open:
+            raise OSError("Serial port is not open")
+        if self._fd is not None and HAS_TERMIOS:
+            # Ensure DTR stays low (GPIO0=HIGH) while asserting RTS (EN=LOW)
+            fcntl.ioctl(self._fd, TIOCMBIC, struct.pack("I", TIOCM_DTR))
+            fcntl.ioctl(self._fd, TIOCMBIS, struct.pack("I", TIOCM_RTS))
+            time.sleep(pulse_s)
+            fcntl.ioctl(self._fd, TIOCMBIC, struct.pack("I", TIOCM_DTR | TIOCM_RTS))
+            self._rx_buf.clear()
+        elif self._pyser is not None:
+            self._pyser.dtr = False
+            self._pyser.rts = True
+            time.sleep(pulse_s)
+            self._pyser.rts = False
+            self._rx_buf.clear()
+        else:
+            raise OSError("Hardware RTS reset not supported on this backend")
+
     def close(self) -> None:
         if self._fd is not None:
             try:
@@ -738,6 +759,33 @@ class BridgeController:
         rep = self.transact("@K1C", "@K1CR", {"op": "reset"})
         self._cached_config = rep
         return dict(rep)
+
+    def reboot_device(self) -> dict[str, Any]:
+        """Soft reboot via @K1C reboot, falling back to hardware RTS reset if unresponsive."""
+        try:
+            rep = self.transact("@K1C", "@K1CR", {"op": "reboot"}, timeout=2.0, retries=0)
+            self.invalidate_cache()
+            self.last_heartbeat = None
+            return {"ok": 1, "method": "soft", "reply": rep}
+        except Exception:
+            return self.hard_reset_device()
+
+    def hard_reset_device(self) -> dict[str, Any]:
+        """Hardware CHIP_PU reset via CH340K RTS# pulse (DTR# low -> boots normal firmware)."""
+        if self.ser is None:
+            raise OSError("No serial device")
+        with self.serial_lock:
+            self.ser.pulse_hardware_reset(0.12)
+            self.invalidate_cache()
+            self.last_heartbeat = None
+        return {"ok": 1, "method": "hard_rts"}
+
+    def factory_reset_device(self) -> dict[str, Any]:
+        """Wipe /gifs/* and /config.json on flash and reboot cleanly."""
+        rep = self.transact("@K1C", "@K1CR", {"op": "factory_reset"}, timeout=5.0, retries=0)
+        self.invalidate_cache()
+        self.last_heartbeat = None
+        return {"ok": 1, "method": "factory_reset", "reply": rep}
 
     def list_gifs(self, force: bool = False) -> dict[str, Any]:
         if not force and self._cached_gifs is not None:

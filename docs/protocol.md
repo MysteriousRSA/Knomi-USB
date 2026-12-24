@@ -71,7 +71,9 @@ All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,
 - **Device Config (`@K1C,` → `@K1CR,`):**
   - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`)
   - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately
-  - `{"op":"reset"}` — restores stock KNOMI defaults
+  - `{"op":"reset"}` — restores default settings without removing GIFs
+  - `{"op":"reboot"}` — flushes ACK and performs a clean `ESP.restart()`
+  - `{"op":"factory_reset"}` — removes `/gifs/*` and `/config.json`, restores defaults, and reboots
 - **GIF Pack Management (`@K1G,` → `@K1GR,`):**
   - `{"op":"list"}` — returns LittleFS `total`/`used`, `psram` size, and installed `/gifs/<slot>.gif` entries
   - `{"op":"put","n":"<slot>","s":<bytes>}` — starts atomic temp-file upload

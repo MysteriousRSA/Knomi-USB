@@ -33,6 +33,7 @@ from knomi_gifs import (
 
 LOG = logging.getLogger("knomi_studio")
 
+DEFAULT_GIFS_DIR = pathlib.Path(__file__).resolve().parent / "default_gifs"
 PRESET_SCHEMA = "knomi-usb-preset-v1"
 PRESET_KEYS = (
     "accent",
@@ -323,7 +324,18 @@ class StandaloneBackend:
         self.port: Optional[str] = None
         self.preview_seq = 0
         self.presets = preset_store or PresetStore()
-        self.upload_progress: dict[str, Any] = {"busy": False, "slot": "", "done": 0, "total": 0, "kbps": 0.0}
+        self._job_seq = 0
+        self.upload_progress: dict[str, Any] = {
+            "busy": False,
+            "state": "idle",
+            "job_id": 0,
+            "slot": "",
+            "done": 0,
+            "total": 0,
+            "kbps": 0.0,
+            "message": "",
+            "error": "",
+        }
 
     def connect(self, port: str) -> dict[str, Any]:
         with self.lock:
@@ -413,28 +425,87 @@ class StandaloneBackend:
     def clear_preview(self) -> dict[str, Any]:
         return {"ok": 1}
 
-    def upload_gif(self, slot: str, gif_bytes: bytes) -> dict[str, Any]:
+    def start_upload_gif(self, slot: str, gif_bytes: bytes) -> dict[str, Any]:
         import time
 
-        t0 = time.monotonic()
+        if self.upload_progress.get("busy"):
+            raise RuntimeError("An upload or restore is already in progress.")
+        self._job_seq += 1
+        jid = self._job_seq
         total = len(gif_bytes)
+        self.upload_progress = {
+            "busy": True, "state": "running", "job_id": jid, "slot": slot,
+            "done": 0, "total": total, "kbps": 0.0,
+            "message": f"Starting upload of {slot}.gif...", "error": "",
+        }
 
-        def _cb(done: int, tot: int) -> None:
-            dt = max(0.05, time.monotonic() - t0)
-            self.upload_progress = {
-                "busy": True,
-                "slot": slot,
-                "done": done,
-                "total": tot,
-                "kbps": round((done / 1024.0) / dt, 1),
-            }
+        def _worker() -> None:
+            t0 = time.monotonic()
 
-        self.upload_progress = {"busy": True, "slot": slot, "done": 0, "total": total, "kbps": 0.0}
-        try:
-            with self.lock:
-                return self._require().upload_gif(slot, gif_bytes, progress_cb=_cb)
-        finally:
-            self.upload_progress = {"busy": False, "slot": "", "done": 0, "total": 0, "kbps": 0.0}
+            def _cb(done: int, tot: int) -> None:
+                dt = max(0.05, time.monotonic() - t0)
+                kbps = round((done / 1024.0) / dt, 1)
+                self.upload_progress = {
+                    "busy": True, "state": "running", "job_id": jid, "slot": slot,
+                    "done": done, "total": tot, "kbps": kbps,
+                    "message": f"Uploading {slot}.gif ({done/1024:.1f} / {tot/1024:.1f} KB • {kbps} KB/s)",
+                    "error": "",
+                }
+
+            try:
+                with self.lock:
+                    rep = self._require().upload_gif(slot, gif_bytes, progress_cb=_cb)
+                self.upload_progress = {
+                    "busy": False, "state": "done", "job_id": jid, "slot": slot,
+                    "done": total, "total": total, "kbps": self.upload_progress.get("kbps", 0.0),
+                    "message": f"Installed {rep['n']}.gif ({rep['s']/1024:.1f} KB, CRC {rep['crc']})",
+                    "error": "",
+                }
+            except Exception as exc:
+                self.upload_progress = {
+                    "busy": False, "state": "error", "job_id": jid, "slot": slot,
+                    "done": 0, "total": total, "kbps": 0.0,
+                    "message": f"Upload failed: {exc}", "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"started": True, "job_id": jid, "slot": slot, "total": total}
+
+    def start_restore_defaults(self) -> dict[str, Any]:
+        if self.upload_progress.get("busy"):
+            raise RuntimeError("An upload or restore is already in progress.")
+        gif_files = sorted(DEFAULT_GIFS_DIR.glob("*.gif")) if DEFAULT_GIFS_DIR.is_dir() else []
+        total = max(1, sum(f.stat().st_size for f in gif_files))
+        self._job_seq += 1
+        jid = self._job_seq
+        self.upload_progress = {
+            "busy": True, "state": "running", "job_id": jid, "slot": "defaults",
+            "done": 0, "total": total, "kbps": 0.0,
+            "message": "Restoring default settings & GIF pack...", "error": "",
+        }
+
+        def _worker() -> None:
+            try:
+                with self.lock:
+                    cli = self._require()
+                    cli.reset_config()
+                    for idx, gf in enumerate(gif_files, start=1):
+                        self.upload_progress["message"] = f"[{idx}/{len(gif_files)}] Installing {gf.name}..."
+                        cli.upload_gif(gf.stem, gf.read_bytes())
+                self.upload_progress = {
+                    "busy": False, "state": "done", "job_id": jid, "slot": "defaults",
+                    "done": total, "total": total, "kbps": 0.0,
+                    "message": f"Restored default settings & {len(gif_files)} default GIFs!", "error": "",
+                }
+            except Exception as exc:
+                self.upload_progress = {
+                    "busy": False, "state": "error", "job_id": jid, "slot": "defaults",
+                    "done": 0, "total": total, "kbps": 0.0,
+                    "message": f"Restore failed: {exc}", "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"started": True, "job_id": jid, "files": [f.stem for f in gif_files], "total": total}
 
     def delete_gif(self, slot: str) -> dict[str, Any]:
         with self.lock:
@@ -512,8 +583,11 @@ class EmbeddedBridgeBackend:
         self.ctrl.clear_preview()
         return {"ok": 1}
 
-    def upload_gif(self, slot: str, gif_bytes: bytes) -> dict[str, Any]:
-        return self.ctrl.upload_gif(slot, gif_bytes)
+    def start_upload_gif(self, slot: str, gif_bytes: bytes) -> dict[str, Any]:
+        return self.ctrl.start_upload_gif(slot, gif_bytes)
+
+    def start_restore_defaults(self) -> dict[str, Any]:
+        return self.ctrl.start_restore_defaults(DEFAULT_GIFS_DIR)
 
     def delete_gif(self, slot: str) -> dict[str, Any]:
         return self.ctrl.delete_gif(slot)
@@ -759,7 +833,10 @@ HTML_PAGE = r"""<!doctype html>
 
     <!-- Column 3: GIF Pack Manager -->
     <div class="card">
-      <h2>Animated GIF Pack Manager</h2>
+      <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+        <h2 style="margin:0;">Animated GIF Pack Manager</h2>
+        <button class="xs primary" id="btnRestoreDefaults" onclick="restoreDefaultPack()">Restore Default GIFs &amp; Setup</button>
+      </div>
       <div class="slot-meta">
         Upload any standard <code>240×240 .gif</code> (or LVGL <code>.c</code> GIF array) to a state slot over USB-C. Stored in 6.8 MB LittleFS flash and decoded in 8 MB PSRAM. Empty slots automatically use the vector UI.
       </div>
@@ -787,6 +864,8 @@ let simPage = 0;
 let localGifUrl = null;
 let installedGifs = {};
 let allPresets = [];
+let seenJobId = 0;
+let activeJobTimer = null;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1171,14 +1250,29 @@ function renderTelemetryOnly(s) {
 
   const up = s.upload || {};
   const upWrap = document.getElementById('upBarWrap');
-  if (up.busy && up.total > 0) {
-    const pct = Math.min(100, Math.round((up.done / up.total) * 100));
+  const msgEl = document.getElementById('uploadMsg');
+  const restoreBtn = document.getElementById('btnRestoreDefaults');
+  if (restoreBtn) restoreBtn.disabled = !connected || !!up.busy;
+
+  if (up.busy) {
+    const pct = up.total > 0 ? Math.min(100, Math.round((up.done / up.total) * 100)) : 0;
     upWrap.style.display = 'block';
     document.getElementById('upBar').style.width = pct + '%';
-    document.getElementById('uploadMsg').textContent =
-      `Uploading ${up.slot}.gif: ${(up.done/1024).toFixed(1)} / ${(up.total/1024).toFixed(1)} KB (${pct}% • ${up.kbps} KB/s)`;
+    msgEl.style.color = 'var(--gold)';
+    msgEl.textContent = up.message || `Uploading ${up.slot}.gif (${pct}%)...`;
   } else {
     upWrap.style.display = 'none';
+    if (up.job_id && up.job_id !== seenJobId && (up.state === 'done' || up.state === 'error')) {
+      seenJobId = up.job_id;
+      if (activeJobTimer) { clearInterval(activeJobTimer); activeJobTimer = null; }
+      msgEl.style.color = (up.state === 'error') ? '#f87171' : '#86efac';
+      msgEl.textContent = up.message || '';
+      toast(up.message || (up.state === 'done' ? 'Done!' : 'Upload failed'));
+      if (up.state === 'done') {
+        if (up.slot === 'defaults') setDirty(false);
+        loadFullState(true);
+      }
+    }
   }
 }
 
@@ -1379,8 +1473,8 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
   }
 
   const msg = document.getElementById('uploadMsg');
-  msg.textContent = `Starting upload: ${file.name} -> ${pendingSlot}.gif...`;
-  const fastPoll = setInterval(pollTelemetry, 350);
+  msg.style.color = 'var(--gold)';
+  msg.textContent = `Sending ${file.name} (${(bytes.length/1024).toFixed(1)} KB) to host...`;
   try {
     const url = `/api/gifs/upload?slot=${encodeURIComponent(pendingSlot)}&filename=${encodeURIComponent(file.name)}`;
     const r = await fetch(url, {
@@ -1390,17 +1484,33 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
     });
     const res = await r.json();
     if (!r.ok) throw new Error(res.error || r.statusText);
-    msg.textContent = `Installed ${res.n}.gif (${(res.s/1024).toFixed(1)} KB, CRC ${res.crc})`;
-    toast(`Installed ${res.n}.gif`);
-    await loadFullState(true);
+    if (activeJobTimer) clearInterval(activeJobTimer);
+    activeJobTimer = setInterval(pollTelemetry, 400);
+    pollTelemetry();
   } catch (e) {
+    msg.style.color = '#f87171';
     msg.textContent = 'Upload failed: ' + e.message;
     toast('Upload failed: ' + e.message);
-  } finally {
-    clearInterval(fastPoll);
-    pollTelemetry();
   }
 });
+
+async function restoreDefaultPack() {
+  if (!connected) return toast('Display is not connected');
+  if (!confirm('Reset display theme/settings to defaults and install the built-in default animated GIF pack?')) return;
+  const msg = document.getElementById('uploadMsg');
+  msg.style.color = 'var(--gold)';
+  msg.textContent = 'Starting default GIFs & setup restore...';
+  try {
+    await api('/api/device/restore-defaults', {});
+    if (activeJobTimer) clearInterval(activeJobTimer);
+    activeJobTimer = setInterval(pollTelemetry, 400);
+    pollTelemetry();
+  } catch (e) {
+    msg.style.color = '#f87171';
+    msg.textContent = 'Restore failed: ' + e.message;
+    toast('Restore failed: ' + e.message);
+  }
+}
 
 async function delGif(slot) {
   try {
@@ -1502,7 +1612,7 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                         filename = str(body.get("filename") or f"{slot}.gif")
                         raw = base64.b64decode(str(body.get("data_b64") or ""))
                     gif_bytes = extract_gif_bytes(raw, filename)
-                    self._send_json(HTTPStatus.OK, backend.upload_gif(slot, gif_bytes))
+                    self._send_json(HTTPStatus.ACCEPTED, backend.start_upload_gif(slot, gif_bytes))
                     return
 
                 body = self._read_json()
@@ -1528,6 +1638,9 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     return
                 if route == "/api/device/factory-reset":
                     self._send_json(HTTPStatus.OK, backend.factory_reset_device())
+                    return
+                if route == "/api/device/restore-defaults":
+                    self._send_json(HTTPStatus.ACCEPTED, backend.start_restore_defaults())
                     return
                 if route == "/api/preview":
                     preset = str(body.get("preset") or "standby")

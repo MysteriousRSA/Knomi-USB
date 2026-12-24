@@ -174,7 +174,7 @@ class KnomiUsbClient:
         try:
             parts = tuple(int(x) for x in fw.split(".")[:2])
             if parts >= (0, 4):
-                return 768
+                return 512
         except ValueError:
             pass
         return 240

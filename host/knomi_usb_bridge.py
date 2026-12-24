@@ -671,7 +671,19 @@ class BridgeController:
         self._cached_gifs: Optional[dict[str, Any]] = None
         self._preview_payload: Optional[dict[str, Any]] = None
         self._preview_until: float = 0.0
-        self.upload_progress: dict[str, Any] = {"busy": False, "slot": "", "done": 0, "total": 0, "kbps": 0.0}
+        self._job_lock = threading.Lock()
+        self._job_seq = 0
+        self.upload_progress: dict[str, Any] = {
+            "busy": False,
+            "state": "idle",
+            "job_id": 0,
+            "slot": "",
+            "done": 0,
+            "total": 0,
+            "kbps": 0.0,
+            "message": "",
+            "error": "",
+        }
 
     def invalidate_cache(self) -> None:
         self._cached_config = None
@@ -695,12 +707,12 @@ class BridgeController:
             return None
 
     def _chunk_size(self) -> int:
-        # Use fast 768 B chunks on v0.4.0+; fall back to 240 B on older firmware
+        # 512 B chunks on v0.4.0+ (~4.9 KB/s with generous CH340K/UART0 buffer margin); 240 B on older FW
         fw = str((self.last_heartbeat or {}).get("fw") or "")
         try:
             parts = tuple(int(x) for x in fw.split(".")[:2])
             if parts >= (0, 4):
-                return 768
+                return 512
         except ValueError:
             pass
         return 240
@@ -804,44 +816,184 @@ class BridgeController:
         slot: str,
         gif_bytes: bytes,
         progress_cb: Optional[Callable[[int, int], None]] = None,
+        job_id: Optional[int] = None,
+        label_prefix: str = "",
     ) -> dict[str, Any]:
         total = len(gif_bytes)
         file_crc = f"{crc16_ccitt(gif_bytes):04X}"
         chunk_sz = self._chunk_size()
         t0 = time.monotonic()
-        self.upload_progress = {"busy": True, "slot": slot, "done": 0, "total": total, "kbps": 0.0}
+        jid = job_id if job_id is not None else self._job_seq
+        LOG.info("Starting USB-C GIF upload: slot=%s size=%dB chunk=%dB crc=%s", slot, total, chunk_sz, file_crc)
+        self.upload_progress = {
+            "busy": True,
+            "state": "running",
+            "job_id": jid,
+            "slot": slot,
+            "done": 0,
+            "total": total,
+            "kbps": 0.0,
+            "message": f"{label_prefix}Uploading {slot}.gif (0 / {total/1024:.1f} KB)...",
+            "error": "",
+        }
         try:
             with self.serial_lock:
-                rep = self.transact("@K1G", "@K1GR", {"op": "put", "n": slot, "s": total}, timeout=4.0)
+                rep = self.transact("@K1G", "@K1GR", {"op": "put", "n": slot, "s": total}, timeout=3.0, retries=2)
                 if not rep.get("ok"):
-                    raise RuntimeError(f"Device rejected GIF upload: {rep}")
+                    raise RuntimeError(f"Display rejected upload start: {rep}")
                 sent = 0
                 idx = 0
                 while sent < total:
                     chunk = gif_bytes[sent : sent + chunk_sz]
                     b64 = base64.b64encode(chunk).decode("ascii")
-                    rep = self.transact("@K1G", "@K1GR", {"op": "data", "i": idx, "d": b64}, timeout=3.0, retries=3)
+                    rep = self.transact("@K1G", "@K1GR", {"op": "data", "i": idx, "d": b64}, timeout=1.8, retries=4)
                     if not rep.get("ok"):
-                        raise RuntimeError(f"Chunk {idx} failed: {rep}")
+                        raise RuntimeError(f"Chunk {idx} rejected: {rep}")
                     sent += len(chunk)
                     idx += 1
                     dt = max(0.05, time.monotonic() - t0)
+                    kbps = round((sent / 1024.0) / dt, 1)
                     self.upload_progress = {
                         "busy": True,
+                        "state": "running",
+                        "job_id": jid,
                         "slot": slot,
                         "done": sent,
                         "total": total,
-                        "kbps": round((sent / 1024.0) / dt, 1),
+                        "kbps": kbps,
+                        "message": f"{label_prefix}Uploading {slot}.gif ({sent/1024:.1f} / {total/1024:.1f} KB • {kbps} KB/s)",
+                        "error": "",
                     }
                     if progress_cb:
                         progress_cb(sent, total)
-                rep = self.transact("@K1G", "@K1GR", {"op": "end", "n": slot, "crc": file_crc}, timeout=5.0)
+                rep = self.transact("@K1G", "@K1GR", {"op": "end", "n": slot, "crc": file_crc}, timeout=4.0, retries=2)
                 if not rep.get("ok"):
-                    raise RuntimeError(f"GIF commit failed: {rep}")
+                    raise RuntimeError(f"GIF verify/commit failed: {rep}")
                 self._cached_gifs = None
+                dt = max(0.05, time.monotonic() - t0)
+                LOG.info("Completed USB-C GIF upload: slot=%s size=%dB in %.2fs (%.1f KB/s)", slot, total, dt, (total / 1024.0) / dt)
                 return rep
-        finally:
-            self.upload_progress = {"busy": False, "slot": "", "done": 0, "total": 0, "kbps": 0.0}
+        except Exception as exc:
+            LOG.warning("USB-C GIF upload failed for slot=%s: %s", slot, exc)
+            raise
+
+    def start_upload_gif(self, slot: str, gif_bytes: bytes) -> dict[str, Any]:
+        """Start a single-flight asynchronous USB-C GIF upload so HTTP never times out on large files."""
+        with self._job_lock:
+            if self.upload_progress.get("busy"):
+                raise RuntimeError("An upload or restore is already in progress; please wait for it to finish.")
+            self._job_seq += 1
+            jid = self._job_seq
+            self.upload_progress = {
+                "busy": True,
+                "state": "running",
+                "job_id": jid,
+                "slot": slot,
+                "done": 0,
+                "total": len(gif_bytes),
+                "kbps": 0.0,
+                "message": f"Starting upload of {slot}.gif ({len(gif_bytes)/1024:.1f} KB)...",
+                "error": "",
+            }
+
+        def _worker() -> None:
+            try:
+                rep = self.upload_gif(slot, gif_bytes, job_id=jid)
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "done",
+                    "job_id": jid,
+                    "slot": slot,
+                    "done": len(gif_bytes),
+                    "total": len(gif_bytes),
+                    "kbps": self.upload_progress.get("kbps", 0.0),
+                    "message": f"Installed {rep['n']}.gif ({rep['s']/1024:.1f} KB, CRC {rep['crc']})",
+                    "error": "",
+                }
+            except Exception as exc:
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "error",
+                    "job_id": jid,
+                    "slot": slot,
+                    "done": self.upload_progress.get("done", 0),
+                    "total": len(gif_bytes),
+                    "kbps": 0.0,
+                    "message": f"Upload failed: {exc}",
+                    "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, name=f"knomi-upload-{jid}", daemon=True).start()
+        return {"started": True, "job_id": jid, "slot": slot, "total": len(gif_bytes)}
+
+    def start_restore_defaults(self, default_gifs_dir: pathlib.Path) -> dict[str, Any]:
+        """Reset display settings to defaults and install the built-in default GIF pack asynchronously."""
+        gif_files = sorted(default_gifs_dir.glob("*.gif")) if default_gifs_dir.is_dir() else []
+        total_bytes = sum(f.stat().st_size for f in gif_files)
+        with self._job_lock:
+            if self.upload_progress.get("busy"):
+                raise RuntimeError("An upload or restore is already in progress; please wait for it to finish.")
+            self._job_seq += 1
+            jid = self._job_seq
+            self.upload_progress = {
+                "busy": True,
+                "state": "running",
+                "job_id": jid,
+                "slot": "defaults",
+                "done": 0,
+                "total": max(1, total_bytes),
+                "kbps": 0.0,
+                "message": "Resetting display config and installing default GIF pack...",
+                "error": "",
+            }
+
+        def _worker() -> None:
+            try:
+                # 1. Reset config to defaults
+                self.reset_config()
+                # 2. Remove any non-default GIFs currently on flash
+                cur = self.list_gifs(force=True)
+                keep = {f.stem for f in gif_files}
+                for entry in cur.get("files", []):
+                    name = str(entry.get("n") or "")
+                    if name and name not in keep:
+                        try:
+                            self.delete_gif(name)
+                        except Exception:
+                            pass
+                # 3. Upload each built-in default GIF
+                for idx, gf in enumerate(gif_files, start=1):
+                    slot = gf.stem
+                    prefix = f"[{idx}/{len(gif_files)}] "
+                    self.upload_gif(slot, gf.read_bytes(), job_id=jid, label_prefix=prefix)
+                self.invalidate_cache()
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "done",
+                    "job_id": jid,
+                    "slot": "defaults",
+                    "done": max(1, total_bytes),
+                    "total": max(1, total_bytes),
+                    "kbps": 0.0,
+                    "message": f"Restored default settings & installed {len(gif_files)} default GIFs!",
+                    "error": "",
+                }
+            except Exception as exc:
+                LOG.warning("Restore defaults failed: %s", exc)
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "error",
+                    "job_id": jid,
+                    "slot": "defaults",
+                    "done": 0,
+                    "total": max(1, total_bytes),
+                    "kbps": 0.0,
+                    "message": f"Restore failed: {exc}",
+                    "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, name=f"knomi-restore-{jid}", daemon=True).start()
+        return {"started": True, "job_id": jid, "files": [f.stem for f in gif_files], "total": total_bytes}
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:

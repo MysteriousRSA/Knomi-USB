@@ -1224,47 +1224,72 @@ function drawSimulator() {
     }
     ctx.restore();
   };
-  const drawStealthVisor = (cx, cy, glanceX, eyeScaleY, glowCol, eyeCol, glowOpa) => {
+  const drawStealthVisor = (cx, cy, glanceX, expr, glowCol, eyeCol, glowOpa) => {
     ctx.save();
     ctx.translate(cx, cy);
-    // Temple lugs
+    // Temple lugs (slightly roomier 148x64 proportions)
     ctx.fillStyle = visorFill;
     ctx.strokeStyle = visorRim;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(-56, -10); ctx.lineTo(-63, -12); ctx.lineTo(-61, 6); ctx.lineTo(-55, 8); ctx.closePath();
+    ctx.moveTo(-61, -11); ctx.lineTo(-68, -13); ctx.lineTo(-66, 6); ctx.lineTo(-60, 9); ctx.closePath();
     ctx.fill(); ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(56, -10); ctx.lineTo(63, -12); ctx.lineTo(61, 6); ctx.lineTo(55, 8); ctx.closePath();
+    ctx.moveTo(61, -11); ctx.lineTo(68, -13); ctx.lineTo(66, 6); ctx.lineTo(60, 9); ctx.closePath();
     ctx.fill(); ctx.stroke();
     // Main visor contour
     ctx.beginPath();
-    ctx.moveTo(0, -17);
-    ctx.bezierCurveTo(28, -21, 52, -20, 53, -3);
-    ctx.bezierCurveTo(54, 15, 42, 22, 24, 19);
-    ctx.bezierCurveTo(12, 17, 7, 11, 0, 11);
-    ctx.bezierCurveTo(-7, 11, -12, 17, -24, 19);
-    ctx.bezierCurveTo(-42, 22, -54, 15, -53, -3);
-    ctx.bezierCurveTo(-52, -20, -28, -21, 0, -17);
+    ctx.moveTo(0, -22);
+    ctx.bezierCurveTo(31, -27, 56, -24, 57, -2);
+    ctx.bezierCurveTo(58, 19, 45, 26, 26, 22);
+    ctx.bezierCurveTo(13, 19, 7, 13, 0, 13);
+    ctx.bezierCurveTo(-7, 13, -13, 19, -26, 22);
+    ctx.bezierCurveTo(-45, 26, -58, 19, -57, -2);
+    ctx.bezierCurveTo(-56, -24, -31, -27, 0, -22);
     ctx.closePath();
     ctx.fillStyle = visorFill;
     ctx.fill();
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = visorRim;
     ctx.stroke();
-    // Glowing half-moon eyes
-    [-29, 29].forEach(ex => {
+    // Distinct eye expressions per state
+    [-31, 31].forEach((ex, idx) => {
+      const side = idx === 0 ? -1 : 1;
       ctx.save();
-      ctx.translate(ex + glanceX, 2);
+      ctx.translate(ex + glanceX, 0);
       ctx.shadowColor = glowCol;
-      ctx.shadowBlur = 12 * glowOpa;
-      ctx.scale(1, Math.max(0.18, eyeScaleY));
-      ctx.beginPath();
-      ctx.arc(0, 4, 11, Math.PI, 0, false);
-      ctx.quadraticCurveTo(0, 0, -11, 4);
-      ctx.closePath();
+      ctx.shadowBlur = 14 * glowOpa;
       ctx.fillStyle = eyeCol;
-      ctx.fill();
+      ctx.strokeStyle = eyeCol;
+      if (expr === 'blink') {
+        ctx.beginPath(); ctx.roundRect(-14, -1.5, 28, 3, 1.5); ctx.fill();
+      } else if (expr === 'alert') {
+        ctx.beginPath(); ctx.roundRect(-12, -12, 24, 24, 10); ctx.fill();
+      } else if (expr === 'focus') {
+        ctx.beginPath(); ctx.roundRect(-15, -4.5, 30, 9, 3); ctx.fill();
+      } else if (expr === 'sleepy') {
+        ctx.beginPath();
+        ctx.moveTo(-14, -2); ctx.lineTo(14, -2);
+        ctx.arc(0, -2, 14, 0, Math.PI, false);
+        ctx.closePath(); ctx.fill();
+      } else if (expr === 'happy') {
+        ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(0, 7, 13, Math.PI * 1.09, Math.PI * 1.91, false); ctx.stroke();
+      } else if (expr === 'error') {
+        ctx.beginPath();
+        ctx.moveTo(-14 * side, -6);
+        ctx.lineTo(14 * side, 0.5);
+        ctx.lineTo(12 * side, 6.5);
+        ctx.lineTo(0, 7.5);
+        ctx.lineTo(-11 * side, 4.5);
+        ctx.closePath(); ctx.fill();
+      } else {
+        // standby dome
+        ctx.beginPath();
+        ctx.arc(0, 5, 14, Math.PI, 0, false);
+        ctx.quadraticCurveTo(0, 1, -14, 5);
+        ctx.closePath(); ctx.fill();
+      }
       ctx.restore();
     });
     ctx.restore();
@@ -1347,12 +1372,12 @@ function drawSimulator() {
       drawTicks(98, 60, -90, 360, 5, tickCol);
       drawArc(105, 4, -90, 270, isPaused ? 0.62 : 1.0, ringDk, ringCol, isStale ? 0.7 : pulse);
 
-      const blink = (!isStale && !isErr && !isPaused && !isDone && (now % 4200 > 4030 && now % 4200 < 4150));
+      const blink = (!isStale && !isErr && !isPaused && !isDone && (now % 4200 > 4030 && now % 4200 < 4160));
       const glance = (!isStale && !isErr && !isPaused) ? ([0,-6,0,6,0][Math.floor(now/2000)%5]) : 0;
-      const eyeSy = blink ? 0.2 : (isStale ? 0.65 : (isErr ? 0.6 : (isPaused ? 0.72 : 1.0)));
+      const expr = (isStale || isPaused) ? 'sleepy' : (isErr ? 'error' : (isDone ? 'happy' : (blink ? 'blink' : 'standby')));
       const glowCol = isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : (isPaused ? warnCol : accCol)));
       const eyeCol = isDone ? '#DCFCE7' : (isStale || isPaused ? '#FEF3C7' : (isErr ? '#FEE2E2' : '#FFE4E8'));
-      drawStealthVisor(120, 106, glance, eyeSy, glowCol, eyeCol, isStale ? 0.45 : 0.75);
+      drawStealthVisor(120, 106, glance, expr, glowCol, eyeCol, isStale ? 0.45 : (blink ? 0.25 : 0.75));
       if (isStale || isErr || isDone || isPaused) {
         const label = isStale ? 'STALE 3s' : (isErr ? 'SHUTDOWN' : (isDone ? 'COMPLETE' : 'PAUSED'));
         drawText(label, 120, 146, 12, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : muted)), 700);

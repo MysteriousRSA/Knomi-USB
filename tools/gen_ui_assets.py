@@ -205,7 +205,7 @@ def gen_play(sz: int) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Original Concept A Stealth Visor (136x56) + Half-Moon Eyes (26x16) + Glow (42x30)
+# Original Concept A Stealth Visor (148x64) + 8 Expressive Eyes + Glow (48x36)
 # ---------------------------------------------------------------------------
 
 def _catmull_rom_closed(pts: list[tuple[float, float]], samples_per_seg: int = 16) -> list[tuple[float, float]]:
@@ -237,23 +237,22 @@ def _catmull_rom_closed(pts: list[tuple[float, float]], samples_per_seg: int = 1
 
 
 def _visor_points() -> list[tuple[float, float]]:
-    # Smooth futuristic goggle/visor silhouette (136x56 logical space, centered at 68,28)
-    # Matching the contoured top brow, rounded cheeks, and soft nose-bridge notch.
+    # Slightly roomier futuristic goggle/visor silhouette (148x64 logical space, center 74,32)
     ctrl = [
-        (68.0, 10.5),  # top center brow dip
-        (96.0,  7.5),  # right upper brow peak
-        (117.5, 9.5),  # right top corner
-        (120.5, 25.0), # right outer cheek
-        (115.0, 42.5), # right bottom corner
-        (95.0, 48.0),  # right lower curve
-        (80.0, 43.0),  # right nose approach
-        (68.0, 39.5),  # center nose bridge notch
-        (56.0, 43.0),  # left nose approach
-        (41.0, 48.0),  # left lower curve
-        (21.0, 42.5),  # left bottom corner
-        (15.5, 25.0),  # left outer cheek
-        (18.5,  9.5),  # left top corner
-        (40.0,  7.5),  # left upper brow peak
+        (74.0,  9.5),  # top center brow dip
+        (104.5, 6.0),  # right upper brow peak
+        (127.5, 8.8),  # right top corner
+        (131.5, 29.5), # right outer cheek
+        (125.0, 49.5), # right bottom corner
+        (103.0, 56.5), # right lower curve
+        (86.5, 50.0),  # right nose approach
+        (74.0, 45.8),  # center nose bridge notch
+        (61.5, 50.0),  # left nose approach
+        (45.0, 56.5),  # left lower curve
+        (23.0, 49.5),  # left bottom corner
+        (16.5, 29.5),  # left outer cheek
+        (20.5,  8.8),  # left top corner
+        (43.5,  6.0),  # left upper brow peak
     ]
     return _catmull_rom_closed(ctrl, 16)
 
@@ -263,93 +262,160 @@ def _scale_pts(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
 
 
 def gen_visor_fill() -> bytes:
-    w, h = 136, 56
+    w, h = 148, 64
     m = _new_mask(w, h)
     d = ImageDraw.Draw(m)
     pts = _scale_pts(_visor_points())
     # Angled side temple lugs
     d.polygon([
-        (11.5 * SS, 18.0 * SS),
-        (5.5 * SS, 16.5 * SS),
-        (6.8 * SS, 33.5 * SS),
-        (12.2 * SS, 35.5 * SS),
+        (12.2 * SS, 20.5 * SS),
+        (5.5 * SS,  18.8 * SS),
+        (6.8 * SS,  38.5 * SS),
+        (12.8 * SS, 40.5 * SS),
     ], fill=255)
     d.polygon([
-        (124.5 * SS, 18.0 * SS),
-        (130.5 * SS, 16.5 * SS),
-        (129.2 * SS, 33.5 * SS),
-        (123.8 * SS, 35.5 * SS),
+        (135.8 * SS, 20.5 * SS),
+        (142.5 * SS, 18.8 * SS),
+        (141.2 * SS, 38.5 * SS),
+        (135.2 * SS, 40.5 * SS),
     ], fill=255)
     d.polygon(pts, fill=255)
     return _finalize(m, w, h)
 
 
 def gen_visor_rim() -> bytes:
-    w, h = 136, 56
+    w, h = 148, 64
     m = _new_mask(w, h)
     d = ImageDraw.Draw(m)
     pts = _scale_pts(_visor_points())
-    pts_closed = pts + [pts[0]]
-    d.line(pts_closed, fill=255, width=3 * SS, joint="curve")
-    # Crisp lug outline highlights
+    d.line(pts + [pts[0]], fill=255, width=3 * SS, joint="curve")
     d.line([
-        (11.5 * SS, 18.0 * SS),
-        (5.5 * SS, 16.5 * SS),
-        (6.8 * SS, 33.5 * SS),
-        (12.2 * SS, 35.5 * SS),
+        (12.2 * SS, 20.5 * SS),
+        (5.5 * SS,  18.8 * SS),
+        (6.8 * SS,  38.5 * SS),
+        (12.8 * SS, 40.5 * SS),
     ], fill=255, width=2 * SS, joint="curve")
     d.line([
-        (124.5 * SS, 18.0 * SS),
-        (130.5 * SS, 16.5 * SS),
-        (129.2 * SS, 33.5 * SS),
-        (123.8 * SS, 35.5 * SS),
+        (135.8 * SS, 20.5 * SS),
+        (142.5 * SS, 18.8 * SS),
+        (141.2 * SS, 38.5 * SS),
+        (135.2 * SS, 40.5 * SS),
     ], fill=255, width=2 * SS, joint="curve")
     return _finalize(m, w, h)
 
 
-def _eye_polygon(w: int, h: int, pad_x: float = 1.5, pad_y: float = 1.5) -> list[tuple[float, float]]:
-    # Smooth arched half-moon dome eye: rounded top dome, gently arched bottom edge
+def gen_eye_standby() -> bytes:
+    # Classic Concept A relaxed warm half-moon dome (32x20)
+    w, h = 32, 20
+    m = _new_mask(w, h)
+    d = ImageDraw.Draw(m)
+    cx, rx = w / 2.0, w / 2.0 - 2.0
+    bot_y, top_y = h - 2.2, 2.0
     pts: list[tuple[float, float]] = []
-    cx = w / 2.0
-    rx = w / 2.0 - pad_x
-    top_y = pad_y
-    bot_y = h - pad_y
-    # Upper semicircular dome (left -> right)
-    steps = 32
+    steps = 36
     for i in range(steps + 1):
         a = math.pi + (math.pi * i / steps)
-        x = cx + math.cos(a) * rx
-        y = (bot_y - 1.5) + math.sin(a) * (bot_y - top_y - 1.5)
-        pts.append((x, y))
-    # Subtle concave-up lower edge for friendly stealth look (right -> left)
+        pts.append((cx + math.cos(a) * rx, (bot_y - 1.5) + math.sin(a) * (bot_y - top_y - 1.5)))
     for i in range(1, steps):
         t = i / steps
         x = cx + rx * (1.0 - 2.0 * t)
-        arch = math.sin(t * math.pi) * 2.1
-        y = bot_y - 1.2 - arch
+        y = bot_y - 1.4 - math.sin(t * math.pi) * 2.4
         pts.append((x, y))
-    return pts
+    d.polygon([(x * SS, y * SS) for x, y in pts], fill=255)
+    return _finalize(m, w, h)
 
 
-def gen_visor_eye() -> bytes:
-    w, h = 26, 16
+def gen_eye_blink() -> bytes:
+    # Crisp full-width horizontal slit line (32x6)
+    w, h = 32, 6
     m = _new_mask(w, h)
     d = ImageDraw.Draw(m)
-    pts = [(x * SS, y * SS) for x, y in _eye_polygon(w, h, 2.0, 2.0)]
-    d.polygon(pts, fill=255)
+    d.rounded_rectangle([2.0 * SS, 1.3 * SS, (w - 2.0) * SS, (h - 1.3) * SS], radius=1.7 * SS, fill=255)
+    return _finalize(m, w, h)
+
+
+def gen_eye_alert() -> bytes:
+    # Tall, wide-open rounded alert capsule (30x28)
+    w, h = 30, 28
+    m = _new_mask(w, h)
+    d = ImageDraw.Draw(m)
+    d.rounded_rectangle([2.5 * SS, 1.5 * SS, (w - 2.5) * SS, (h - 1.5) * SS], radius=11.5 * SS, fill=255)
+    return _finalize(m, w, h)
+
+
+def gen_eye_focus() -> bytes:
+    # Sleek narrow focused flat-top analytical eye (34x12)
+    w, h = 34, 12
+    m = _new_mask(w, h)
+    d = ImageDraw.Draw(m)
+    d.rounded_rectangle([1.5 * SS, 1.8 * SS, (w - 1.5) * SS, (h - 1.8) * SS], radius=4.0 * SS, fill=255)
+    # Sharpen upper lid slightly flatter for laser-focused squint
+    d.rectangle([3.0 * SS, 1.8 * SS, (w - 3.0) * SS, 5.2 * SS], fill=255)
+    return _finalize(m, w, h)
+
+
+def gen_eye_sleepy() -> bytes:
+    # Drowsy half-lidded eye: flat heavy upper lid + curved lower pouch (32x12)
+    w, h = 32, 12
+    m = _new_mask(w, h)
+    d = ImageDraw.Draw(m)
+    cx, rx = w / 2.0, w / 2.0 - 2.0
+    pts: list[tuple[float, float]] = [(cx - rx, 2.0), (cx + rx, 2.0)]
+    steps = 32
+    for i in range(steps + 1):
+        a = math.pi * i / steps
+        pts.append((cx + math.cos(a) * rx, 2.2 + math.sin(a) * (h - 4.0)))
+    d.polygon([(x * SS, y * SS) for x, y in pts], fill=255)
+    return _finalize(m, w, h)
+
+
+def gen_eye_happy() -> bytes:
+    # Bold joyful hollow crescent smile arch ⌒ (34x20)
+    w, h = 34, 20
+    m = _new_mask(w, h)
+    d = ImageDraw.Draw(m)
+    pts: list[tuple[float, float]] = []
+    steps = 36
+    for i in range(steps + 1):
+        a = math.radians(196 + (148 * i / steps))
+        pts.append(((w / 2.0 + math.cos(a) * 14.5) * SS, (17.0 + math.sin(a) * 13.5) * SS))
+    d.line(pts, fill=255, width=int(round(4.6 * SS)), joint="curve")
+    # Rounded end caps
+    for px, py in (pts[0], pts[-1]):
+        r = 2.3 * SS
+        d.ellipse([px - r, py - r, px + r, py + r], fill=255)
+    return _finalize(m, w, h)
+
+
+def gen_eye_err(flip: bool = False) -> bytes:
+    # Sharp inward-slanted stern/alert eye (32x18)
+    # Left eye slopes down toward center-right; right eye is mirrored.
+    w, h = 32, 18
+    m = _new_mask(w, h)
+    d = ImageDraw.Draw(m)
+    pts = [
+        (2.0,  2.5),
+        (30.0, 9.0),
+        (28.0, 15.2),
+        (16.0, 16.0),
+        (4.5,  12.8),
+    ]
+    d.polygon([(x * SS, y * SS) for x, y in pts], fill=255)
+    # Slight smooth corner rounding
+    m = m.filter(ImageFilter.GaussianBlur(radius=0.8 * SS))
+    m = m.point(lambda v: 0 if v < 110 else (255 if v > 155 else int((v - 110) * 255 / 45)))
+    if flip:
+        m = m.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     return _finalize(m, w, h)
 
 
 def gen_visor_glow() -> bytes:
-    w, h = 42, 30
+    w, h = 48, 36
     m = _new_mask(w, h)
     d = ImageDraw.Draw(m)
-    ox, oy = (w - 26) / 2.0, (h - 16) / 2.0
-    pts = [((x + ox) * SS, (y + oy) * SS) for x, y in _eye_polygon(26, 16, 1.0, 1.0)]
-    d.polygon(pts, fill=255)
-    m = m.filter(ImageFilter.GaussianBlur(radius=4.0 * SS))
-    # Boost core brightness slightly so glow stays rich at LV_OPA_50..60
-    m = m.point(lambda v: min(255, int(v * 1.35)))
+    d.ellipse([9.0 * SS, 8.0 * SS, (w - 9.0) * SS, (h - 8.0) * SS], fill=255)
+    m = m.filter(ImageFilter.GaussianBlur(radius=5.0 * SS))
+    m = m.point(lambda v: min(255, int(v * 1.25)))
     return _finalize(m, w, h)
 
 
@@ -509,10 +575,17 @@ def main() -> int:
         ("ui_ico_cross_20",    20, 20, gen_cross(20)),
         ("ui_ico_pause_24",    24, 24, gen_pause(24)),
         ("ui_ico_play_24",     24, 24, gen_play(24)),
-        ("ui_visor_fill_136x56", 136, 56, gen_visor_fill()),
-        ("ui_visor_rim_136x56",  136, 56, gen_visor_rim()),
-        ("ui_visor_eye_26x16",    26, 16, gen_visor_eye()),
-        ("ui_visor_glow_42x30",   42, 30, gen_visor_glow()),
+        ("ui_visor_fill_148x64", 148, 64, gen_visor_fill()),
+        ("ui_visor_rim_148x64",  148, 64, gen_visor_rim()),
+        ("ui_visor_glow_48x36",   48, 36, gen_visor_glow()),
+        ("ui_eye_standby_32x20",  32, 20, gen_eye_standby()),
+        ("ui_eye_blink_32x6",     32,  6, gen_eye_blink()),
+        ("ui_eye_alert_30x28",    30, 28, gen_eye_alert()),
+        ("ui_eye_focus_34x12",    34, 12, gen_eye_focus()),
+        ("ui_eye_sleepy_32x12",   32, 12, gen_eye_sleepy()),
+        ("ui_eye_happy_34x20",    34, 20, gen_eye_happy()),
+        ("ui_eye_err_l_32x18",    32, 18, gen_eye_err(False)),
+        ("ui_eye_err_r_32x18",    32, 18, gen_eye_err(True)),
     ]
 
     # Parallel-gap radial sectors matching AB-1 Move & Level:

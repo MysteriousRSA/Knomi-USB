@@ -60,17 +60,19 @@ lv_obj_t       *g_p0_arc   = nullptr;
 lv_obj_t       *g_p0_meter = nullptr;
 lv_meter_scale_t *g_p0_scale = nullptr;
 
-// Subview A: Original Concept A Stealth Visor + Glowing Half-Moon Eyes
-lv_obj_t *g_face_group    = nullptr;
-lv_obj_t *g_visor_fill    = nullptr;
-lv_obj_t *g_visor_rim     = nullptr;
-lv_obj_t *g_eye_glow_l    = nullptr;
-lv_obj_t *g_eye_glow_r    = nullptr;
-lv_obj_t *g_eye_l         = nullptr;
-lv_obj_t *g_eye_r         = nullptr;
-lv_obj_t *g_face_status   = nullptr;
-lv_obj_t *g_face_temp_bg  = nullptr;
-lv_obj_t *g_face_temps    = nullptr;
+// Subview A: Original Concept A Stealth Visor + Expressive Multi-State Eyes
+lv_obj_t *g_face_group         = nullptr;
+lv_obj_t *g_visor_fill         = nullptr;
+lv_obj_t *g_visor_rim          = nullptr;
+lv_obj_t *g_eye_glow_l         = nullptr;
+lv_obj_t *g_eye_glow_r         = nullptr;
+lv_obj_t *g_eye_l              = nullptr;
+lv_obj_t *g_eye_r              = nullptr;
+const lv_img_dsc_t *g_eye_src_l = nullptr;
+const lv_img_dsc_t *g_eye_src_r = nullptr;
+lv_obj_t *g_face_status        = nullptr;
+lv_obj_t *g_face_temp_bg       = nullptr;
+lv_obj_t *g_face_temps         = nullptr;
 
 // Subview B: Heating Gauge
 lv_obj_t *g_heat_group  = nullptr;
@@ -412,14 +414,16 @@ void build_page0(lv_obj_t *scr) {
     lv_obj_set_style_arc_width(g_p0_arc, 8, LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(g_p0_arc, true, LV_PART_INDICATOR);
 
-    // Subview A: Original Concept A Stealth Visor + Glowing Half-Moon Eyes
+    // Subview A: Original Concept A Stealth Visor + Expressive Multi-State Eyes
     g_face_group = make_layer(g_page0);
-    g_visor_fill = make_icon(g_face_group, &ui_visor_fill_136x56, g_col_visor_fill, LV_ALIGN_CENTER, 0, -14);
-    g_visor_rim  = make_icon(g_face_group, &ui_visor_rim_136x56,  g_col_visor_rim,  LV_ALIGN_CENTER, 0, -14);
-    g_eye_glow_l = make_icon(g_face_group, &ui_visor_glow_42x30,  g_col_accent,     LV_ALIGN_CENTER, -29, -12, LV_OPA_60);
-    g_eye_glow_r = make_icon(g_face_group, &ui_visor_glow_42x30,  g_col_accent,     LV_ALIGN_CENTER,  29, -12, LV_OPA_60);
-    g_eye_l      = make_icon(g_face_group, &ui_visor_eye_26x16,   g_col_eye,        LV_ALIGN_CENTER, -29, -12);
-    g_eye_r      = make_icon(g_face_group, &ui_visor_eye_26x16,   g_col_eye,        LV_ALIGN_CENTER,  29, -12);
+    g_visor_fill = make_icon(g_face_group, &ui_visor_fill_148x64,  g_col_visor_fill, LV_ALIGN_CENTER, 0, -14);
+    g_visor_rim  = make_icon(g_face_group, &ui_visor_rim_148x64,   g_col_visor_rim,  LV_ALIGN_CENTER, 0, -14);
+    g_eye_glow_l = make_icon(g_face_group, &ui_visor_glow_48x36,   g_col_accent,     LV_ALIGN_CENTER, -31, -14, LV_OPA_60);
+    g_eye_glow_r = make_icon(g_face_group, &ui_visor_glow_48x36,   g_col_accent,     LV_ALIGN_CENTER,  31, -14, LV_OPA_60);
+    g_eye_l      = make_icon(g_face_group, &ui_eye_standby_32x20,  g_col_eye,        LV_ALIGN_CENTER, -31, -14);
+    g_eye_r      = make_icon(g_face_group, &ui_eye_standby_32x20,  g_col_eye,        LV_ALIGN_CENTER,  31, -14);
+    g_eye_src_l  = &ui_eye_standby_32x20;
+    g_eye_src_r  = &ui_eye_standby_32x20;
 
     g_face_status = make_label(g_face_group, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, 26, "NO LINK");
 
@@ -738,16 +742,20 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         return;
     }
 
-    // Subview A: Original Concept A Stealth Visor + Glowing Half-Moon Eyes
+    // Subview A: Original Concept A Stealth Visor + Distinct Multi-State Eye Expressions
     const bool is_err = (!is_stale && state.has_data &&
                          (strcmp(state.klipper_state, "shutdown") == 0 ||
                           strcmp(state.klipper_state, "error") == 0 ||
                           strcmp(state.print_state, "error") == 0 ||
                           strcmp(state.print_state, "offline") == 0));
-    const bool is_done   = (!is_stale && state.has_data && strcmp(state.print_state, "complete") == 0);
-    const bool is_paused = (!is_stale && state.has_data && strcmp(state.print_state, "paused") == 0);
+    const bool is_done    = (!is_stale && state.has_data && strcmp(state.print_state, "complete") == 0);
+    const bool is_paused  = (!is_stale && state.has_data && strcmp(state.print_state, "paused") == 0);
+    const bool is_homing  = (!is_stale && state.has_data &&
+                             (strcmp(state.activity, "homing") == 0 || strcmp(state.klipper_state, "startup") == 0));
+    const bool is_probing = (!is_stale && state.has_data && strcmp(state.activity, "probing") == 0);
+    const bool is_qgling  = (!is_stale && state.has_data && strcmp(state.activity, "qgling") == 0);
 
-    // Crisp thin AB-1 outer ring on Standby
+    // Crisp thin AB-1 outer ring
     lv_obj_set_style_arc_width(g_p0_arc, 4, LV_PART_MAIN);
     lv_obj_set_style_arc_width(g_p0_arc, 4, LV_PART_INDICATOR);
 
@@ -771,6 +779,11 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
         lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
         set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
+    } else if (is_probing || is_qgling) {
+        lv_obj_set_style_arc_color(g_p0_arc, g_col_bed_dk, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, g_col_bed, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        set_arc_if_changed(g_p0_arc, 1000);
     } else {
         const float pulse = 0.78f + 0.22f * sinf(static_cast<float>(now_ms) * 0.0022f);
         lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
@@ -779,57 +792,82 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         set_arc_if_changed(g_p0_arc, 1000);
     }
 
-    // Subtle horizontal glance + smooth blink inside visor
-    const uint32_t glance_phase = (now_ms / 2000U) % 5U;
+    // Pick crisp distinct eye bitmap + motion per state (no zoom distortion!)
+    const lv_img_dsc_t *src_l = &ui_eye_standby_32x20;
+    const lv_img_dsc_t *src_r = &ui_eye_standby_32x20;
     int16_t gx = 0;
-    int16_t gy = -12;
-    if (!is_stale && !is_err && !is_paused) {
-        if (glance_phase == 1) gx = -6;
-        else if (glance_phase == 3) gx = 6;
-    }
-
-    const uint32_t blink_mod = now_ms % 4200U;
-    uint16_t zoom_y = 256;
+    int16_t gy_l = -14;
+    int16_t gy_r = -14;
     lv_color_t glow_col = g_col_accent;
     lv_color_t eye_col  = g_col_eye;
     lv_opa_t glow_opa   = LV_OPA_60;
 
     if (is_stale || !state.has_data) {
+        src_l = src_r = &ui_eye_sleepy_32x12;
         glow_col = COL_AMBER;
         eye_col  = lv_color_hex(0xFEF3C7);
         glow_opa = LV_OPA_40;
-        zoom_y   = 170;
+        gy_l = gy_r = -12;
     } else if (is_err) {
+        src_l = &ui_eye_err_l_32x18;
+        src_r = &ui_eye_err_r_32x18;
         glow_col = COL_ERROR;
         eye_col  = lv_color_hex(0xFEE2E2);
         glow_opa = LV_OPA_80;
-        zoom_y   = 160;
     } else if (is_paused) {
+        src_l = src_r = &ui_eye_sleepy_32x12;
         glow_col = COL_AMBER;
         eye_col  = lv_color_hex(0xFEF3C7);
         glow_opa = LV_OPA_50;
-        zoom_y   = 190;
+        gy_l = gy_r = -12;
     } else if (is_done) {
+        src_l = src_r = &ui_eye_happy_34x20;
         glow_col = COL_COMPLETE;
         eye_col  = lv_color_hex(0xDCFCE7);
         glow_opa = LV_OPA_70;
-        gy = static_cast<int16_t>(-13 + lroundf(2.0f * sinf(static_cast<float>(now_ms) * 0.006f)));
-    } else if (blink_mod > 4030U && blink_mod < 4150U) {
-        zoom_y = 48;
-        glow_opa = LV_OPA_20;
+        const int16_t bob = static_cast<int16_t>(lroundf(2.5f * sinf(static_cast<float>(now_ms) * 0.006f)));
+        gy_l = gy_r = static_cast<int16_t>(-15 + bob);
+    } else if (is_homing) {
+        src_l = src_r = &ui_eye_alert_30x28;
+        gx = static_cast<int16_t>(lroundf(7.0f * sinf(static_cast<float>(now_ms) * 0.0055f)));
+        glow_opa = LV_OPA_70;
+    } else if (is_probing || is_qgling) {
+        src_l = src_r = &ui_eye_focus_34x12;
+        glow_col = g_col_bed;
+        eye_col  = lv_color_hex(0xDBEAFE);
+        glow_opa = LV_OPA_60;
+        gx = static_cast<int16_t>(lroundf(6.0f * sinf(static_cast<float>(now_ms) * 0.0038f)));
+        if (is_qgling) {
+            const int16_t tilt = static_cast<int16_t>(lroundf(3.0f * sinf(static_cast<float>(now_ms) * 0.005f)));
+            gy_l = static_cast<int16_t>(-14 + tilt);
+            gy_r = static_cast<int16_t>(-14 - tilt);
+        } else {
+            gy_l = gy_r = -12;
+        }
+    } else {
+        const uint32_t glance_phase = (now_ms / 2000U) % 5U;
+        if (glance_phase == 1) gx = -6;
+        else if (glance_phase == 3) gx = 6;
+        const uint32_t blink_mod = now_ms % 4200U;
+        if (blink_mod > 4030U && blink_mod < 4160U) {
+            src_l = src_r = &ui_eye_blink_32x6;
+            glow_opa = LV_OPA_20;
+            gy_l = gy_r = -12;
+        }
     }
+
+    if (src_l != g_eye_src_l) { lv_img_set_src(g_eye_l, src_l); g_eye_src_l = src_l; }
+    if (src_r != g_eye_src_r) { lv_img_set_src(g_eye_r, src_r); g_eye_src_r = src_r; }
 
     recolor_img(g_eye_glow_l, glow_col, glow_opa);
     recolor_img(g_eye_glow_r, glow_col, glow_opa);
     recolor_img(g_eye_l, eye_col, LV_OPA_COVER);
     recolor_img(g_eye_r, eye_col, LV_OPA_COVER);
 
-    lv_img_set_zoom(g_eye_l, zoom_y);
-    lv_img_set_zoom(g_eye_r, zoom_y);
-    lv_obj_align(g_eye_glow_l, LV_ALIGN_CENTER, static_cast<int16_t>(-29 + gx), gy);
-    lv_obj_align(g_eye_glow_r, LV_ALIGN_CENTER, static_cast<int16_t>( 29 + gx), gy);
-    lv_obj_align(g_eye_l,      LV_ALIGN_CENTER, static_cast<int16_t>(-29 + gx), gy);
-    lv_obj_align(g_eye_r,      LV_ALIGN_CENTER, static_cast<int16_t>( 29 + gx), gy);
+    lv_obj_align(g_eye_glow_l, LV_ALIGN_CENTER, static_cast<int16_t>(-31 + gx), gy_l);
+    lv_obj_align(g_eye_glow_r, LV_ALIGN_CENTER, static_cast<int16_t>( 31 + gx), gy_r);
+    lv_obj_align(g_eye_l,      LV_ALIGN_CENTER, static_cast<int16_t>(-31 + gx), gy_l);
+    lv_obj_align(g_eye_r,      LV_ALIGN_CENTER, static_cast<int16_t>( 31 + gx), gy_r);
 
     // Show status label for non-idle states so plain Standby stays ultra-clean
     const bool plain_idle = (state.has_data && !is_stale && !is_err && !is_done && !is_paused &&

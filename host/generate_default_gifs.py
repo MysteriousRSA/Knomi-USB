@@ -210,22 +210,22 @@ def _catmull_rom_closed(pts: list[tuple[float, float]], segs: int = 8) -> list[t
     return out
 
 
-# Precompute contoured horizontal Stealth Visor base polygon (centered around cx=120, cy=106)
+# Precompute roomier horizontal Stealth Visor base polygon (~148x64 around cx=120, cy=106)
 _VISOR_REL_CTRL = [
-    (0.0, -17.5),
-    (28.0, -20.5),
-    (49.5, -18.5),
-    (52.5, -3.0),
-    (47.0, 14.5),
-    (27.0, 20.0),
-    (12.0, 15.0),
-    (0.0, 11.5),
-    (-12.0, 15.0),
-    (-27.0, 20.0),
-    (-47.0, 14.5),
-    (-52.5, -3.0),
-    (-49.5, -18.5),
-    (-28.0, -20.5),
+    (0.0, -22.5),
+    (30.5, -26.0),
+    (53.5, -23.2),
+    (57.5, -2.5),
+    (51.0, 17.5),
+    (29.0, 24.5),
+    (12.5, 18.0),
+    (0.0, 13.8),
+    (-12.5, 18.0),
+    (-29.0, 24.5),
+    (-51.0, 17.5),
+    (-57.5, -2.5),
+    (-53.5, -23.2),
+    (-30.5, -26.0),
 ]
 _VISOR_REL = _catmull_rom_closed(_VISOR_REL_CTRL, segs=6)
 
@@ -245,9 +245,8 @@ def draw_tick_ring(fb: bytearray, ring_col: int, tick_col: int = 3) -> None:
 
 
 def draw_visor(fb: bytearray, cx: int = 120, cy: int = 106) -> None:
-    # Side temple lugs
-    left_lug = [(cx - 56.5, cy - 10), (cx - 62.5, cy - 11.5), (cx - 61.2, cy + 5.5), (cx - 55.8, cy + 7.5)]
-    right_lug = [(cx + 56.5, cy - 10), (cx + 62.5, cy - 11.5), (cx + 61.2, cy + 5.5), (cx + 55.8, cy + 7.5)]
+    left_lug = [(cx - 61.5, cy - 11.5), (cx - 68.5, cy - 13.2), (cx - 67.0, cy + 6.5), (cx - 60.8, cy + 8.5)]
+    right_lug = [(cx + 61.5, cy - 11.5), (cx + 68.5, cy - 13.2), (cx + 67.0, cy + 6.5), (cx + 60.8, cy + 8.5)]
     fill_poly(fb, left_lug, 1)
     stroke_poly(fb, left_lug, 2, 4)
     fill_poly(fb, right_lug, 1)
@@ -256,6 +255,28 @@ def draw_visor(fb: bytearray, cx: int = 120, cy: int = 106) -> None:
     poly = [(cx + x, cy + y) for x, y in _VISOR_REL]
     fill_poly(fb, poly, 1)
     stroke_poly(fb, poly, 2, 4)
+
+
+def draw_rrect_filled(fb: bytearray, cx: int, cy: int, rx: int, ry: int, col: int) -> None:
+    """Filled rounded capsule / oval centered at (cx, cy)."""
+    rad = min(rx, ry)
+    x0, y0 = cx - rx, cy - ry
+    x1, y1 = cx + rx, cy + ry
+    for y in range(max(0, y0), min(H, y1 + 1)):
+        dy = 0
+        if y < y0 + rad:
+            dy = (y0 + rad) - y
+        elif y > y1 - rad:
+            dy = y - (y1 - rad)
+        row = y * W
+        for x in range(max(0, x0), min(W, x1 + 1)):
+            dx = 0
+            if x < x0 + rad:
+                dx = (x0 + rad) - x
+            elif x > x1 - rad:
+                dx = x - (x1 - rad)
+            if dx * dx + dy * dy <= rad * rad:
+                fb[row + x] = col
 
 
 def draw_halfmoon_eye(
@@ -267,73 +288,102 @@ def draw_halfmoon_eye(
     core_col: int,
     glow_col: int,
     outer_glow: int | None = None,
-    happy: bool = False,
 ) -> None:
     if outer_glow is not None:
-        pts_og = _eye_pts(cx, cy + 1, rx + 6, ry + 5, happy)
-        fill_poly(fb, pts_og, outer_glow)
-    pts_g = _eye_pts(cx, cy + 1, rx + 3, ry + 3, happy)
-    fill_poly(fb, pts_g, glow_col)
-    pts_c = _eye_pts(cx, cy, rx, ry, happy)
-    fill_poly(fb, pts_c, core_col)
+        fill_poly(fb, _dome_pts(cx, cy + 1, rx + 5, ry + 4), outer_glow)
+    fill_poly(fb, _dome_pts(cx, cy + 1, rx + 2, ry + 2), glow_col)
+    fill_poly(fb, _dome_pts(cx, cy, rx, ry), core_col)
 
 
-def _eye_pts(cx: int, cy: int, rx: int, ry: int, happy: bool) -> list[tuple[float, float]]:
+def _dome_pts(cx: int, cy: int, rx: int, ry: int) -> list[tuple[float, float]]:
     pts: list[tuple[float, float]] = []
-    steps = 16
+    steps = 18
     for i in range(steps + 1):
         a = math.pi + math.pi * i / steps
-        pts.append((cx + math.cos(a) * rx, cy + ry * 0.45 + math.sin(a) * ry))
-    if happy:
-        for i in range(1, steps):
-            t = i / steps
-            x = cx + rx * (1.0 - 2.0 * t)
-            y = cy + ry * 0.45 - math.sin(t * math.pi) * (ry * 0.58)
-            pts.append((x, y))
-    else:
-        for i in range(1, steps):
-            t = i / steps
-            x = cx + rx * (1.0 - 2.0 * t)
-            y = cy + ry * 0.45 - math.sin(t * math.pi) * (ry * 0.22)
-            pts.append((x, y))
+        pts.append((cx + math.cos(a) * rx, cy + ry * 0.48 + math.sin(a) * ry))
+    for i in range(1, steps):
+        t = i / steps
+        x = cx + rx * (1.0 - 2.0 * t)
+        y = cy + ry * 0.48 - math.sin(t * math.pi) * (ry * 0.24)
+        pts.append((x, y))
     return pts
 
 
+def draw_happy_arch(fb: bytearray, cx: int, cy: int, rx: int, ry: int, thick: int, core_col: int, glow_col: int) -> None:
+    """Bold joyful hollow crescent smiling eye ⌒."""
+    pts: list[tuple[float, float]] = []
+    steps = 20
+    for i in range(steps + 1):
+        a = math.radians(196 + (148 * i / steps))
+        pts.append((cx + math.cos(a) * rx, cy + ry * 0.72 + math.sin(a) * ry))
+    for i in range(len(pts) - 1):
+        draw_line(fb, int(round(pts[i][0])), int(round(pts[i][1])), int(round(pts[i + 1][0])), int(round(pts[i + 1][1])), thick + 4, glow_col)
+    for i in range(len(pts) - 1):
+        draw_line(fb, int(round(pts[i][0])), int(round(pts[i][1])), int(round(pts[i + 1][0])), int(round(pts[i + 1][1])), thick, core_col)
+
+
+def draw_focus_eye(fb: bytearray, cx: int, cy: int, rx: int, ry: int, core_col: int, glow_col: int) -> None:
+    """Sleek flat-topped narrow analytical slit eye."""
+    draw_rrect_filled(fb, cx, cy, rx + 2, ry + 2, glow_col)
+    draw_rrect_filled(fb, cx, cy, rx, ry, core_col)
+    # Flatten top edge slightly for focused squint
+    for y in range(max(0, cy - ry), min(H, cy)):
+        row = y * W
+        for x in range(max(0, cx - rx + 2), min(W, cx + rx - 1)):
+            fb[row + x] = core_col
+
+
+def draw_alert_eye(fb: bytearray, cx: int, cy: int, rx: int, ry: int, core_col: int, glow_col: int, outer_glow: int) -> None:
+    """Tall, wide-open scanning alert capsule eye."""
+    draw_rrect_filled(fb, cx, cy, rx + 4, ry + 4, outer_glow)
+    draw_rrect_filled(fb, cx, cy, rx + 2, ry + 2, glow_col)
+    draw_rrect_filled(fb, cx, cy, rx, ry, core_col)
+
+
+def draw_blink_slit(fb: bytearray, cx: int, cy: int, rx: int, ry: int, core_col: int, glow_col: int) -> None:
+    """Full-width horizontal slit blink (stays wide, closes vertically)."""
+    draw_rrect_filled(fb, cx, cy, rx + 2, ry + 2, glow_col)
+    draw_rrect_filled(fb, cx, cy, rx, ry, core_col)
+
+
 def make_standby() -> list[tuple[bytearray, int]]:
-    # Smooth Stealth Visor idle glance (center -> left -> center -> right -> blink)
+    # Relaxed medium Concept A dome eyes + crisp full-width slit blink
     poses = [
-        (0, 0, 10, 8, 7, 75),
-        (-6, 0, 10, 8, 7, 55),
-        (-6, 0, 10, 8, 8, 55),
-        (0, 0, 10, 8, 7, 45),
-        (6, 0, 10, 8, 7, 55),
-        (6, 0, 10, 8, 8, 55),
-        (0, 0, 10, 8, 7, 65),
-        (0, 1, 11, 3, 7, 7),
-        (0, 2, 11, 2, 8, 9),
-        (0, 1, 10, 5, 7, 7),
+        (0,  0, False, 7, 75),
+        (-6, 0, False, 7, 55),
+        (-6, 0, False, 8, 55),
+        (0,  0, False, 7, 45),
+        (6,  0, False, 7, 55),
+        (6,  0, False, 8, 55),
+        (0,  0, False, 7, 65),
+        (0,  0, True,  7, 9),
+        (0,  0, True,  8, 10),
+        (0,  0, False, 7, 12),
     ]
     frames = []
-    for gx, gy, rx, ry, rcol, cs in poses:
+    for gx, gy, blinking, rcol, cs in poses:
         fb = new_frame()
         draw_tick_ring(fb, rcol, 3)
-        draw_visor(fb, 120, 112)
-        for ex in (91, 149):
-            draw_halfmoon_eye(fb, ex + gx, 113 + gy, rx, ry, 10, 8, 9 if ry >= 6 else None)
+        draw_visor(fb, 120, 114)
+        for ex in (89, 151):
+            if blinking:
+                draw_blink_slit(fb, ex + gx, 112 + gy, 15, 2, 10, 8)
+            else:
+                draw_halfmoon_eye(fb, ex + gx, 110 + gy, 14, 10, 10, 8, 9)
         frames.append((fb, cs))
     return frames
 
 
 def make_homing() -> list[tuple[bytearray, int]]:
-    # Stealth Visor scanning left/right above a pulsing crimson homing reticle
+    # Big, tall wide-open alert eyes scanning briskly above homing reticle
     frames = []
     for i in range(10):
         fb = new_frame()
         draw_tick_ring(fb, 7, 3)
         draw_visor(fb, 120, 92)
-        gx = int(round(6 * math.sin(i * 2 * math.pi / 10)))
-        for ex in (91, 149):
-            draw_halfmoon_eye(fb, ex + gx, 94, 10, 8, 10, 8, 9)
+        gx = int(round(7 * math.sin(i * 2 * math.pi / 10)))
+        for ex in (89, 151):
+            draw_alert_eye(fb, ex + gx, 89, 13, 14, 10, 8, 9)
         r = 12 + int(10 * (0.5 + 0.5 * math.sin(i * 2 * math.pi / 10)))
         draw_ring(fb, 120, 162, r, max(2, r - 3), 7)
         draw_line(fb, 120, 136, 120, 188, 2, 6)
@@ -344,7 +394,7 @@ def make_homing() -> list[tuple[bytearray, int]]:
 
 
 def make_probing() -> list[tuple[bytearray, int]]:
-    # Cobalt Stealth Visor tracking a 3x3 bed probing dot grid
+    # Sleek narrow focused analytical slits peering down at 3x3 probing grid
     pts = [(88 + c * 32, 138 + r * 22) for r in range(3) for c in range(3)]
     frames = []
     for active in range(len(pts)):
@@ -352,9 +402,9 @@ def make_probing() -> list[tuple[bytearray, int]]:
         draw_tick_ring(fb, 11, 3)
         draw_visor(fb, 120, 88)
         col_idx = active % 3
-        gx = (col_idx - 1) * 5
-        for ex in (91, 149):
-            draw_halfmoon_eye(fb, ex + gx, 92, 10, 8, 13, 12)
+        gx = (col_idx - 1) * 6
+        for ex in (89, 151):
+            draw_focus_eye(fb, ex + gx, 88, 16, 5, 13, 12)
         for idx, (px, py) in enumerate(pts):
             if idx < active:
                 draw_circle(fb, px, py, 5, 14)
@@ -368,7 +418,7 @@ def make_probing() -> list[tuple[bytearray, int]]:
 
 
 def make_qgling() -> list[tuple[bytearray, int]]:
-    # Stealth Visor watching a tilting gantry bar level to emerald green
+    # Asymmetric balancing eyes while tilting, snapping to joyful emerald hollow arches when leveled
     angles = [-16, -9, 0, 9, 16, 9, 0, 0, 0]
     frames = []
     for idx, deg in enumerate(angles):
@@ -376,12 +426,15 @@ def make_qgling() -> list[tuple[bytearray, int]]:
         leveled = idx >= 6
         draw_tick_ring(fb, 14 if leveled else 11, 3)
         draw_visor(fb, 120, 90)
-        gx = 0 if deg == 0 else (-5 if deg < 0 else 5)
-        for ex in (91, 149):
-            if leveled:
-                draw_halfmoon_eye(fb, ex, 92, 10, 8, 6, 15, happy=True)
-            else:
-                draw_halfmoon_eye(fb, ex + gx, 92, 10, 8, 13, 12)
+        if leveled:
+            for ex in (89, 151):
+                draw_happy_arch(fb, ex, 88, 15, 11, 5, 6, 15)
+        else:
+            # Left narrows when tilted left (negative), opens wide when tilted right
+            l_ry = 6 if deg < 0 else (13 if deg > 0 else 10)
+            r_ry = 13 if deg < 0 else (6 if deg > 0 else 10)
+            draw_alert_eye(fb, 89, 87, 13, l_ry, 13, 12, 12)
+            draw_alert_eye(fb, 151, 87, 13, r_ry, 13, 12, 12)
         rad = math.radians(deg)
         dx = int(round(46 * math.cos(rad)))
         dy = int(round(46 * math.sin(rad)))
@@ -395,7 +448,7 @@ def make_qgling() -> list[tuple[bytearray, int]]:
 
 
 def make_printed() -> list[tuple[bytearray, int]]:
-    # Happy emerald Stealth Visor + crisp animated checkmark
+    # Bold joyful hollow crescent smiling eyes ⌒ ⌒ + emerald checkmark
     frames = []
     for i in range(8):
         fb = new_frame()
@@ -403,8 +456,8 @@ def make_printed() -> list[tuple[bytearray, int]]:
         draw_tick_ring(fb, pulse_col, 3)
         draw_visor(fb, 120, 94)
         bob = -2 if i % 2 == 0 else 0
-        for ex in (91, 149):
-            draw_halfmoon_eye(fb, ex, 95 + bob, 11, 9, 6, 14, 15, happy=True)
+        for ex in (89, 151):
+            draw_happy_arch(fb, ex, 92 + bob, 16, 11, 5, 6, 14)
         draw_circle(fb, 120, 162, 22, 15)
         draw_ring(fb, 120, 162, 22, 19, 14)
         if i >= 1:

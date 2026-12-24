@@ -1339,31 +1339,29 @@ function drawSimulator() {
         drawText('N 32°  B 29°  C 24°', 120, 201, 11, txtCol, 600);
       }
     } else if (st === 'printing') {
-      drawTicks(98, 60, -90, 360, 5, tickCol);
       drawArc(105, 9, -90, 270, 0.62, accDk, accCol);
-      drawText('stealthburner', 120, 42, 11, muted, 600);
+      drawText('stealthburne', 120, 46, 11, muted, 600);
       drawText('62%', 120, 82, 46, txtCol, 700);
-      drawRoundRect(76, 123, 88, 22, 11, cardBg, divider, 1);
-      drawText('38m LEFT', 120, 134, 11, txtCol, 600);
-      drawText('L 84/140 • FAN 80%', 120, 158, 11, muted, 600);
-      drawRoundRect(53, 180, 134, 24, 12, cardBg, divider, 1);
-      drawNozzleIco(72, 192, accCol);
-      drawText('220°', 98, 192, 12, txtCol, 600);
-      drawBedIco(134, 192, bedCol);
-      drawText('60°', 160, 192, 12, txtCol, 600);
+      drawRoundRect(77, 120, 86, 20, 10, cardBg, divider, 1);
+      drawText('38m LEFT', 120, 130, 10, txtCol, 600);
+      drawText('L 84/140 • 80%', 120, 152, 11, muted, 600);
+      drawRoundRect(61, 166, 118, 24, 12, cardBg, divider, 1);
+      drawNozzleIco(78, 178, accCol);
+      drawText('220°', 102, 178, 11, txtCol, 600);
+      drawBedIco(134, 178, bedCol);
+      drawText('60°', 158, 178, 11, txtCol, 600);
     } else if (st === 'heating_nozzle' || st === 'heating_bed') {
       const noz = (st === 'heating_nozzle');
       const col = noz ? accCol : bedCol;
       const dk  = noz ? accDk : bedDk;
       const ratio = noz ? 168 / 220 : 48 / 80;
-      drawTicks(98, 60, -90, 360, 5, tickCol);
       drawArc(105, 9, -90, 270, ratio, dk, col);
-      if (noz) drawNozzleIco(120, 46, col); else drawBedIco(120, 46, col);
-      drawText(noz ? 'HEATING NOZZLE' : 'HEATING BED', 120, 68, 11, muted, 600);
-      drawText(noz ? '168°' : '48°', 120, 112, 44, txtCol, 700);
-      drawRoundRect(55, 144, 130, 12, 6, dk);
-      drawRoundRect(55, 144, Math.round(130 * ratio), 12, 6, col);
-      drawText(noz ? '/ 220°' : '/ 80°', 120, 182, 16, muted, 600);
+      if (noz) drawNozzleIco(120, 48, col); else drawBedIco(120, 48, col);
+      drawText(noz ? 'HEATING NOZZLE' : 'HEATING BED', 120, 70, 11, muted, 600);
+      drawText(noz ? '168°' : '48°', 120, 114, 44, txtCol, 700);
+      drawRoundRect(58, 145, 124, 10, 5, dk);
+      drawRoundRect(58, 145, Math.round(124 * ratio), 10, 5, col);
+      drawText(noz ? '/ 220°' : '/ 80°', 120, 176, 15, muted, 600);
     } else {
       const pulse = 0.78 + 0.22 * Math.sin(now * 0.0022);
       const isErr = (st === 'error'), isDone = (st === 'complete'), isPaused = (st === 'paused');
@@ -1373,61 +1371,60 @@ function drawSimulator() {
       drawArc(105, 4, -90, 270, isPaused ? 0.62 : 1.0, ringDk, ringCol, isStale ? 0.7 : pulse);
 
       const blink = (!isStale && !isErr && !isPaused && !isDone && (now % 4200 > 4030 && now % 4200 < 4160));
-      const glance = (!isStale && !isErr && !isPaused) ? ([0,-6,0,6,0][Math.floor(now/2000)%5]) : 0;
+      const glance = (!isStale && !isErr && !isPaused) ? ([0,-5,0,5,0][Math.floor(now/2000)%5]) : 0;
       const expr = (isStale || isPaused) ? 'sleepy' : (isErr ? 'error' : (isDone ? 'happy' : (blink ? 'blink' : 'standby')));
       const glowCol = isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : (isPaused ? warnCol : accCol)));
       const eyeCol = isDone ? '#DCFCE7' : (isStale || isPaused ? '#FEF3C7' : (isErr ? '#FEE2E2' : '#FFE4E8'));
       drawStealthVisor(120, 106, glance, expr, glowCol, eyeCol, isStale ? 0.45 : (blink ? 0.25 : 0.75));
       if (isStale || isErr || isDone || isPaused) {
         const label = isStale ? 'STALE 3s' : (isErr ? 'SHUTDOWN' : (isDone ? 'COMPLETE' : 'PAUSED'));
-        drawText(label, 120, 146, 12, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : muted)), 700);
+        drawText(label, 120, 150, 12, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : muted)), 700);
       }
-      drawRoundRect(51, 163, 138, 26, 13, cardBg, divider, 1);
+      drawRoundRect(53, 164, 134, 24, 12, cardBg, divider, 1);
       drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 26°  B 24°  C 38°', 120, 176, 11, txtCol, 600, isStale ? 0.5 : 1);
     }
   } else if (simPage === 1) {
-    // AB-1 Full-Face 270° Circular Temp Dial
-    drawTicks(96, 36, 135, 270, 6, tickCol);
-    drawArc(103, 9, 135, 405, 215 / 320, accDk, accCol);
-    drawRoundRect(57, 51, 126, 22, 11, cardBg, divider, 1);
-    drawRoundRect(59, 53, 40, 18, 9, accCol);
-    drawText('NOZ', 79, 62, 10, '#FFFFFF', 700);
+    // AB-1 Full-Face 270° Circular Temp Dial (clean, no interior ticks)
+    drawArc(104.5, 7, 135, 405, 215 / 320, accDk, accCol);
+    drawRoundRect(63, 51, 114, 22, 11, cardBg, divider, 1);
+    drawRoundRect(65, 53, 36, 18, 9, accCol);
+    drawText('NOZ', 83, 62, 10, '#FFFFFF', 700);
     drawText('BED', 120, 62, 10, muted, 600);
-    drawText('CHM', 161, 62, 10, muted, 600);
-    drawText('NOW 168°', 120, 86, 11, muted, 600);
-    drawRoundRect(35, 97, 38, 38, 19, cardBg, divider, 1);
-    drawText('−', 54, 116, 20, txtCol, 600);
-    drawText('215°', 120, 116, 32, txtCol, 700);
-    drawRoundRect(167, 97, 38, 38, 19, cardBg, divider, 1);
-    drawText('+', 186, 116, 20, txtCol, 600);
+    drawText('CHM', 157, 62, 10, muted, 600);
+    drawText('NOW 168°', 120, 84, 11, muted, 600);
+    drawRoundRect(38, 94, 36, 36, 18, cardBg, divider, 1);
+    drawText('−', 56, 112, 19, txtCol, 600);
+    drawText('215°', 120, 112, 28, txtCol, 700);
+    drawRoundRect(166, 94, 36, 36, 18, cardBg, divider, 1);
+    drawText('+', 184, 112, 19, txtCol, 600);
     ['PLA','PETG','ABS'].forEach((lbl, i) => {
-      const cx = 72 + i * 48;
-      drawRoundRect(cx - 22, 138, 44, 24, 12, cardBg, i === 0 ? accCol : divider, 1);
-      drawText(lbl, cx, 150, 10, i === 0 ? txtCol : muted, 600);
+      const cx = 74 + i * 46;
+      drawRoundRect(cx - 21, 134, 42, 24, 12, cardBg, i === 0 ? accCol : divider, 1);
+      drawText(lbl, cx, 146, 10, i === 0 ? txtCol : muted, 600);
     });
-    drawRoundRect(80, 168, 36, 36, 18, accCol);
-    drawText('✓', 98, 186, 16, '#FFFFFF', 700);
-    drawRoundRect(124, 168, 36, 36, 18, cardBg, divider, 1);
-    drawText('✕', 142, 186, 14, txtCol, 700);
+    drawRoundRect(78, 164, 36, 36, 18, accCol);
+    drawText('✓', 96, 182, 16, '#FFFFFF', 700);
+    drawRoundRect(126, 164, 36, 36, 18, cardBg, divider, 1);
+    drawText('✕', 144, 182, 14, txtCol, 700);
   } else if (simPage === 2) {
     // AB-1 Extrude
     drawArc(105, 4, 212, 268, 1.0, null, bedCol);
     drawArc(105, 4, 272, 328, 1.0, null, accCol);
-    drawRoundRect(40, 62, 36, 24, 12, cardBg, divider, 1);
-    drawText('10', 58, 74, 11, txtCol, 600);
-    drawText('25mm', 120, 74, 26, txtCol, 700);
-    drawRoundRect(164, 62, 36, 24, 12, cardBg, divider, 1);
-    drawText('50', 182, 74, 11, txtCol, 600);
-    ctx.beginPath(); ctx.arc(78, 128, 33, 0, Math.PI * 2); ctx.fillStyle = bedCol; ctx.fill();
-    drawText('↑', 78, 118, 22, '#FFFFFF', 700);
+    drawRoundRect(43, 64, 34, 24, 12, cardBg, divider, 1);
+    drawText('10', 60, 76, 11, txtCol, 600);
+    drawText('25mm', 120, 76, 22, txtCol, 700);
+    drawRoundRect(163, 64, 34, 24, 12, cardBg, divider, 1);
+    drawText('50', 180, 76, 11, txtCol, 600);
+    ctx.beginPath(); ctx.arc(78, 128, 32, 0, Math.PI * 2); ctx.fillStyle = bedCol; ctx.fill();
+    drawText('↑', 78, 119, 22, '#FFFFFF', 700);
     drawText('RET', 78, 142, 11, '#FFFFFF', 700);
-    ctx.beginPath(); ctx.arc(162, 128, 33, 0, Math.PI * 2); ctx.fillStyle = accCol; ctx.fill();
-    drawText('↓', 162, 118, 22, '#FFFFFF', 700);
+    ctx.beginPath(); ctx.arc(162, 128, 32, 0, Math.PI * 2); ctx.fillStyle = accCol; ctx.fill();
+    drawText('↓', 162, 119, 22, '#FFFFFF', 700);
     drawText('EXT', 162, 142, 11, '#FFFFFF', 700);
-    drawRoundRect(57, 170, 58, 24, 12, cardBg, divider, 1);
-    drawText('UNLOAD', 86, 182, 10, txtCol, 600);
-    drawRoundRect(125, 170, 58, 24, 12, cardBg, divider, 1);
-    drawText('LOAD', 154, 182, 10, txtCol, 600);
+    drawRoundRect(61, 168, 54, 24, 12, cardBg, divider, 1);
+    drawText('UNLOAD', 88, 180, 9.5, txtCol, 600);
+    drawRoundRect(125, 168, 54, 24, 12, cardBg, divider, 1);
+    drawText('LOAD', 152, 180, 9.5, txtCol, 600);
   } else if (simPage === 3) {
     // AB-1 Curved Radial Move & Level Hub
     const drawSector = (a0Deg, a1Deg) => {
@@ -1447,54 +1444,54 @@ function drawSimulator() {
     drawSector(154, 266);
     drawSector(274, 386);
     drawSector(34, 146);
-    drawText('↕', 62, 86, 20, bedCol, 700);
-    drawText('Z-TILT', 62, 110, 10, txtCol, 600);
-    drawText('▦', 178, 86, 20, txtCol, 700);
-    drawText('MESH', 178, 110, 10, txtCol, 600);
-    drawText('⏻', 120, 176, 19, muted, 700);
-    drawText('OFF', 120, 198, 10, txtCol, 600);
+    drawText('↕', 58, 80, 20, bedCol, 700);
+    drawText('Z-TILT', 56, 102, 10, txtCol, 600);
+    drawText('▦', 182, 80, 20, txtCol, 700);
+    drawText('MESH', 184, 102, 10, txtCol, 600);
+    drawText('⏻', 120, 180, 19, muted, 700);
+    drawText('OFF', 120, 200, 10, txtCol, 600);
     ctx.beginPath(); ctx.arc(120, 120, 36, 0, Math.PI * 2); ctx.fillStyle = accCol; ctx.fill();
     drawText('⌂', 120, 111, 20, '#FFFFFF', 700);
     drawText('HOME', 120, 134, 11, '#FFFFFF', 700);
   } else if (simPage === 4) {
-    // AB-1 Settings
-    drawArc(105, 3, -90, 270, 1.0, accDk, divider);
-    drawText('SETTINGS', 120, 44, 11, muted, 700);
-    drawRoundRect(45, 65, 38, 30, 15, cardBg, divider, 1);
-    drawText('−', 64, 80, 16, txtCol, 700);
-    drawText(`BL ${cfg.brightness}/16`, 120, 80, 13, txtCol, 700);
-    drawRoundRect(157, 65, 38, 30, 15, cardBg, divider, 1);
-    drawText('+', 176, 80, 16, txtCol, 700);
-    drawRoundRect(42, 101, 74, 34, 17, cardBg, divider, 1);
-    drawText(`ROT ${cfg.rotation*90}°`, 79, 118, 11, txtCol, 600);
-    drawRoundRect(124, 101, 74, 34, 17, cardBg, divider, 1);
-    drawText(cfg.use_gifs ? 'GIF ON' : 'GIF OFF', 161, 118, 11, txtCol, 600);
-    drawRoundRect(42, 141, 74, 30, 15, cardBg, divider, 1);
-    drawText(cfg.sleep_min ? `SLP ${cfg.sleep_min}m` : 'SLP OFF', 79, 156, 11, txtCol, 600);
-    drawRoundRect(124, 141, 74, 30, 15, cardBg, divider, 1);
-    drawText('INFO', 161, 156, 11, txtCol, 600);
-    drawRoundRect(83, 178, 74, 24, 12, cardBg, divider, 1);
-    drawText('REBOOT', 120, 190, 10, txtCol, 600);
+    // AB-1 Settings (de-crowded)
+    drawArc(107.5, 3, -90, 270, 1.0, accDk, divider);
+    drawText('SETTINGS', 120, 40, 11, muted, 700);
+    drawRoundRect(45, 58, 34, 28, 14, cardBg, divider, 1);
+    drawText('−', 62, 72, 16, txtCol, 700);
+    drawText(`BL ${cfg.brightness}`, 120, 72, 13, txtCol, 700);
+    drawRoundRect(161, 58, 34, 28, 14, cardBg, divider, 1);
+    drawText('+', 178, 72, 16, txtCol, 700);
+    drawRoundRect(44, 95, 72, 30, 15, cardBg, divider, 1);
+    drawText(`ROT ${cfg.rotation*90}°`, 80, 110, 11, txtCol, 600);
+    drawRoundRect(124, 95, 72, 30, 15, cardBg, divider, 1);
+    drawText(cfg.use_gifs ? 'GIF ON' : 'GIF OFF', 160, 110, 11, txtCol, 600);
+    drawRoundRect(44, 133, 72, 30, 15, cardBg, divider, 1);
+    drawText(cfg.sleep_min ? `SLP ${cfg.sleep_min}m` : 'SLP OFF', 80, 148, 11, txtCol, 600);
+    drawRoundRect(124, 133, 72, 30, 15, cardBg, divider, 1);
+    drawText('INFO', 160, 148, 11, txtCol, 600);
+    drawRoundRect(82, 173, 76, 26, 13, cardBg, divider, 1);
+    drawText('REBOOT', 120, 186, 10, txtCol, 600);
   } else {
-    // Page 5: Pro Telemetry
-    drawArc(105, 7, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
-    drawRoundRect(69, 28, 102, 22, 11, isStale ? '#3B2306' : cardBg, isStale ? warnCol : divider, 1);
-    drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 39, 11, isStale ? warnCol : txtCol, 700);
-    drawNozzleIco(58, 63, accCol);
-    drawText('NOZ', 88, 63, 11, muted, 700);
-    drawText('220°', 78, 84, 22, txtCol, 700, isStale ? 0.5 : 1);
-    drawText('/ 220°', 78, 102, 11, muted, 500);
-    drawBedIco(144, 63, bedCol);
-    drawText('BED', 174, 63, 11, muted, 700);
-    drawText('60°', 162, 84, 22, txtCol, 700, isStale ? 0.5 : 1);
-    drawText('/ 60°', 162, 102, 11, muted, 500);
-    ctx.fillStyle = divider; ctx.fillRect(46, 116, 148, 1);
-    drawText('SPEED', 78, 130, 11, muted, 600);
-    drawText('235', 78, 148, 19, txtCol, 700, isStale ? 0.5 : 1);
-    drawText('EXTRUDE', 162, 130, 11, muted, 600);
-    drawText('+14.2', 162, 148, 19, okCol, 700, isStale ? 0.5 : 1);
+    // Page 5: Pro Telemetry (aligned headers)
+    drawArc(104.5, 7, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
+    drawRoundRect(71, 28, 98, 20, 10, isStale ? '#3B2306' : cardBg, isStale ? warnCol : divider, 1);
+    drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 38, 10, isStale ? warnCol : txtCol, 700);
+    drawNozzleIco(64, 64, accCol);
+    drawText('NOZ', 88, 64, 11, muted, 700);
+    drawText('220°', 80, 86, 22, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('/ 220°', 80, 106, 11, muted, 500);
+    drawBedIco(144, 64, bedCol);
+    drawText('BED', 168, 64, 11, muted, 700);
+    drawText('60°', 160, 86, 22, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('/ 60°', 160, 106, 11, muted, 500);
+    ctx.fillStyle = divider; ctx.fillRect(52, 118, 136, 1);
+    drawText('SPEED', 80, 130, 11, muted, 600);
+    drawText('235', 80, 150, 19, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('EXTRUDE', 160, 130, 11, muted, 600);
+    drawText('+14.2', 160, 150, 19, okCol, 700, isStale ? 0.5 : 1);
     drawText('CHM 42°  FAN 80%', 120, 174, 11, muted, 600, isStale ? 0.5 : 1);
-    drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 198, 13, isStale ? warnCol : accCol, 700);
+    drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 195, 13, isStale ? warnCol : accCol, 700);
   }
 
   [-25, -15, -5, 5, 15, 25].forEach((dx, i) => {

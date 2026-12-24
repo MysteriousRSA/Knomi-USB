@@ -467,19 +467,19 @@ void refresh_temp_dial(TempDialUI &d) {
     const bool has_chm = (g_state_cache.caps & KNOMI_CAP_CHAMBER_HEATER) != 0;
     set_hidden(d.tab_chm, !has_chm);
     if (has_chm) {
-        lv_obj_set_size(d.tab_bg, 126, 22);
+        lv_obj_set_size(d.tab_bg, 114, 22);
+        lv_obj_set_size(d.tab_noz, 36, 18);
+        lv_obj_set_size(d.tab_bed, 36, 18);
+        lv_obj_set_size(d.tab_chm, 36, 18);
+        lv_obj_align(d.tab_noz, LV_ALIGN_CENTER, -37, 0);
+        lv_obj_align(d.tab_bed, LV_ALIGN_CENTER,   0, 0);
+        lv_obj_align(d.tab_chm, LV_ALIGN_CENTER,  37, 0);
+    } else {
+        lv_obj_set_size(d.tab_bg, 84, 22);
         lv_obj_set_size(d.tab_noz, 40, 18);
         lv_obj_set_size(d.tab_bed, 40, 18);
-        lv_obj_set_size(d.tab_chm, 40, 18);
-        lv_obj_align(d.tab_noz, LV_ALIGN_CENTER, -41, 0);
-        lv_obj_align(d.tab_bed, LV_ALIGN_CENTER,   0, 0);
-        lv_obj_align(d.tab_chm, LV_ALIGN_CENTER,  41, 0);
-    } else {
-        lv_obj_set_size(d.tab_bg, 90, 22);
-        lv_obj_set_size(d.tab_noz, 42, 18);
-        lv_obj_set_size(d.tab_bed, 42, 18);
-        lv_obj_align(d.tab_noz, LV_ALIGN_CENTER, -22, 0);
-        lv_obj_align(d.tab_bed, LV_ALIGN_CENTER,  22, 0);
+        lv_obj_align(d.tab_noz, LV_ALIGN_CENTER, -20, 0);
+        lv_obj_align(d.tab_bed, LV_ALIGN_CENTER,  20, 0);
     }
     if (!has_chm && d.heater == HeaterSel::Chamber) {
         d.heater = HeaterSel::Nozzle;
@@ -500,11 +500,6 @@ void refresh_temp_dial(TempDialUI &d) {
     lv_obj_set_style_arc_color(d.arc, g_col_accent_dk, LV_PART_MAIN);
     lv_obj_set_style_arc_color(d.arc, hcol, LV_PART_INDICATOR);
     lv_arc_set_value(d.arc, arc_v);
-
-    if (d.scale) {
-        lv_meter_set_scale_ticks(d.meter, d.scale, 37, 1, 4, g_col_tick);
-        lv_meter_set_scale_major_ticks(d.meter, d.scale, 6, 1, 7, g_col_tick, 0);
-    }
 
     char buf[32];
     snprintf(buf, sizeof(buf), "NOW %.0f\xC2\xB0", heater_current_temp(d.heater));
@@ -628,27 +623,15 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
     d.heater = HeaterSel::Nozzle;
     d.pending = 0;
     d.dirty = false;
+    d.meter = nullptr;
+    d.scale = nullptr;
 
-    d.meter = lv_meter_create(d.layer);
-    lv_obj_set_size(d.meter, 194, 194);
-    lv_obj_center(d.meter);
-    lv_obj_set_style_bg_opa(d.meter, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(d.meter, 0, 0);
-    lv_obj_set_style_pad_all(d.meter, 0, 0);
-    lv_obj_set_style_text_opa(d.meter, LV_OPA_TRANSP, LV_PART_TICKS);
-    lv_obj_remove_style(d.meter, nullptr, LV_PART_INDICATOR);
-    lv_obj_clear_flag(d.meter, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(d.meter, meter_hide_labels_cb, LV_EVENT_DRAW_PART_BEGIN, nullptr);
-    d.scale = lv_meter_add_scale(d.meter);
-    lv_meter_set_scale_ticks(d.meter, d.scale, 37, 1, 4, g_col_tick);
-    lv_meter_set_scale_major_ticks(d.meter, d.scale, 6, 1, 7, g_col_tick, 0);
-    lv_meter_set_scale_range(d.meter, d.scale, 0, 100, 270, 135);
-
-    d.arc = make_ring_arc(d.layer, 214, 9, 135, 270);
+    // Clean 7px 270° arc without interior ticks (+20px breathing room)
+    d.arc = make_ring_arc(d.layer, 216, 7, 135, 270);
 
     // Segmented top pill: NOZ | BED | CHM
     d.tab_bg = lv_obj_create(d.layer);
-    lv_obj_set_size(d.tab_bg, 126, 22);
+    lv_obj_set_size(d.tab_bg, 114, 22);
     lv_obj_align(d.tab_bg, LV_ALIGN_CENTER, 0, -58);
     lv_obj_set_style_radius(d.tab_bg, 11, 0);
     lv_obj_set_style_border_width(d.tab_bg, 1, 0);
@@ -657,7 +640,7 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
 
     auto make_tab = [&](const char *txt, int16_t x, lv_obj_t **out_lbl) -> lv_obj_t * {
         lv_obj_t *b = lv_btn_create(d.tab_bg);
-        lv_obj_set_size(b, 40, 18);
+        lv_obj_set_size(b, 36, 18);
         lv_obj_align(b, LV_ALIGN_CENTER, x, 0);
         lv_obj_set_style_radius(b, 9, 0);
         lv_obj_set_style_border_width(b, 0, 0);
@@ -668,17 +651,17 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
         lv_obj_add_event_cb(b, on_dial_tab, LV_EVENT_CLICKED, &d);
         return b;
     };
-    d.tab_noz = make_tab("NOZ", -41, &d.lbl_noz);
+    d.tab_noz = make_tab("NOZ", -37, &d.lbl_noz);
     d.tab_bed = make_tab("BED",   0, &d.lbl_bed);
-    d.tab_chm = make_tab("CHM",  41, &d.lbl_chm);
+    d.tab_chm = make_tab("CHM",  37, &d.lbl_chm);
 
-    d.live_lbl = make_lbl(d.layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -34, "NOW --");
-    d.tgt_lbl  = make_lbl(d.layer, &lv_font_montserrat_32, g_col_text,  LV_ALIGN_CENTER, 0,  -4, "OFF");
+    d.live_lbl = make_lbl(d.layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -36, "NOW --");
+    d.tgt_lbl  = make_lbl(d.layer, &lv_font_montserrat_28, g_col_text,  LV_ALIGN_CENTER, 0,  -8, "OFF");
 
     auto make_step = [&](const char *sym, int16_t x, lv_obj_t **out_lbl) -> lv_obj_t * {
         lv_obj_t *b = lv_btn_create(d.layer);
-        lv_obj_set_size(b, 38, 38);
-        lv_obj_align(b, LV_ALIGN_CENTER, x, -4);
+        lv_obj_set_size(b, 36, 36);
+        lv_obj_align(b, LV_ALIGN_CENTER, x, -8);
         lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(b, 1, 0);
         lv_obj_set_style_shadow_width(b, 0, 0);
@@ -688,13 +671,13 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
         lv_obj_add_event_cb(b, on_dial_step, LV_EVENT_LONG_PRESSED_REPEAT, &d);
         return b;
     };
-    d.btn_minus = make_step("\xE2\x88\x92", -66, &d.lbl_minus);
-    d.btn_plus  = make_step("+",             66, &d.lbl_plus);
+    d.btn_minus = make_step("\xE2\x88\x92", -64, &d.lbl_minus);
+    d.btn_plus  = make_step("+",             64, &d.lbl_plus);
 
     auto make_pre = [&](const char *txt, int16_t x, lv_obj_t **out_lbl) -> lv_obj_t * {
         lv_obj_t *b = lv_btn_create(d.layer);
-        lv_obj_set_size(b, 44, 24);
-        lv_obj_align(b, LV_ALIGN_CENTER, x, 30);
+        lv_obj_set_size(b, 42, 24);
+        lv_obj_align(b, LV_ALIGN_CENTER, x, 26);
         lv_obj_set_style_radius(b, 12, 0);
         lv_obj_set_style_border_width(b, 1, 0);
         lv_obj_set_style_shadow_width(b, 0, 0);
@@ -703,14 +686,14 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
         lv_obj_add_event_cb(b, on_dial_preset, LV_EVENT_CLICKED, &d);
         return b;
     };
-    d.pre_pla  = make_pre("PLA",  -48, &d.pre_pla_lbl);
+    d.pre_pla  = make_pre("PLA",  -46, &d.pre_pla_lbl);
     d.pre_petg = make_pre("PETG",   0, &d.pre_petg_lbl);
-    d.pre_abs  = make_pre("ABS",   48, &d.pre_abs_lbl);
+    d.pre_abs  = make_pre("ABS",   46, &d.pre_abs_lbl);
 
     // Bottom check / cross circles
     d.btn_ok = lv_btn_create(d.layer);
     lv_obj_set_size(d.btn_ok, 36, 36);
-    lv_obj_align(d.btn_ok, LV_ALIGN_CENTER, -22, 66);
+    lv_obj_align(d.btn_ok, LV_ALIGN_CENTER, -24, 62);
     lv_obj_set_style_radius(d.btn_ok, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(d.btn_ok, 0, 0);
     lv_obj_set_style_shadow_width(d.btn_ok, 0, 0);
@@ -720,7 +703,7 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
 
     d.btn_x = lv_btn_create(d.layer);
     lv_obj_set_size(d.btn_x, 36, 36);
-    lv_obj_align(d.btn_x, LV_ALIGN_CENTER, 22, 66);
+    lv_obj_align(d.btn_x, LV_ALIGN_CENTER, 24, 62);
     lv_obj_set_style_radius(d.btn_x, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(d.btn_x, 1, 0);
     lv_obj_set_style_shadow_width(d.btn_x, 0, 0);
@@ -806,7 +789,7 @@ void refresh_p4_settings() {
     const DeviceConfig &c = g_cfg_ptr ? *g_cfg_ptr : g_cfg_cache;
     char buf[28];
     if (g_set_bl_val) {
-        snprintf(buf, sizeof(buf), "BL %u/16", static_cast<unsigned>(c.brightness));
+        snprintf(buf, sizeof(buf), "BL %u", static_cast<unsigned>(c.brightness));
         lv_label_set_text(g_set_bl_val, buf);
         lv_obj_set_style_text_color(g_set_bl_val, g_col_text, 0);
     }
@@ -1076,18 +1059,18 @@ void build_page2_extrude() {
     lv_obj_set_style_arc_opa(g_p2_arc_r, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_arc_rounded(g_p2_arc_r, true, LV_PART_INDICATOR);
 
-    g_p2_status = make_lbl(g_p2_layer, &lv_font_montserrat_12, g_col_warn, LV_ALIGN_CENTER, 0, -76, "COLD");
+    g_p2_status = make_lbl(g_p2_layer, &lv_font_montserrat_12, g_col_warn, LV_ALIGN_CENTER, 0, -72, "COLD");
     set_hidden(g_p2_status, true);
 
-    g_ext_pill_l   = make_pill(g_p2_layer, 36, 24, -62, -46, "10", &lv_font_montserrat_12, 3, on_ext_pick_side, nullptr, &g_ext_lbl_l, true, true);
-    g_ext_hero_lbl = make_lbl(g_p2_layer, &lv_font_montserrat_28, g_col_text, LV_ALIGN_CENTER, 0, -46, "25mm");
-    g_ext_pill_r   = make_pill(g_p2_layer, 36, 24,  62, -46, "50", &lv_font_montserrat_12, 3, on_ext_pick_side, nullptr, &g_ext_lbl_r, true, true);
+    g_ext_pill_l   = make_pill(g_p2_layer, 34, 24, -60, -44, "10", &lv_font_montserrat_12, 3, on_ext_pick_side, nullptr, &g_ext_lbl_l, true, true);
+    g_ext_hero_lbl = make_lbl(g_p2_layer, &lv_font_montserrat_24, g_col_text, LV_ALIGN_CENTER, 0, -44, "25mm");
+    g_ext_pill_r   = make_pill(g_p2_layer, 34, 24,  60, -44, "50", &lv_font_montserrat_12, 3, on_ext_pick_side, nullptr, &g_ext_lbl_r, true, true);
 
-    g_ext_ret = make_icon_medallion(g_p2_layer, 66, -42, 8, &ui_ico_arrow_up_24, "RET", 1, true, on_ext_move, reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
-    g_ext_ext = make_icon_medallion(g_p2_layer, 66,  42, 8, &ui_ico_arrow_dn_24, "EXT", 0, true, on_ext_move, reinterpret_cast<void *>(static_cast<intptr_t>(1)));
+    g_ext_ret = make_icon_medallion(g_p2_layer, 64, -42, 8, &ui_ico_arrow_up_24, "RET", 1, true, on_ext_move, reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
+    g_ext_ext = make_icon_medallion(g_p2_layer, 64,  42, 8, &ui_ico_arrow_dn_24, "EXT", 0, true, on_ext_move, reinterpret_cast<void *>(static_cast<intptr_t>(1)));
 
-    g_ext_unload = make_pill(g_p2_layer, 58, 24, -34, 62, "UNLOAD", &lv_font_montserrat_12, 3, on_simple_action, const_cast<char *>("unload_filament"));
-    g_ext_load   = make_pill(g_p2_layer, 58, 24,  34, 62, "LOAD",   &lv_font_montserrat_12, 3, on_simple_action, const_cast<char *>("load_filament"));
+    g_ext_unload = make_pill(g_p2_layer, 54, 24, -32, 60, "UNLOAD", &lv_font_montserrat_12, 3, on_simple_action, const_cast<char *>("unload_filament"));
+    g_ext_load   = make_pill(g_p2_layer, 54, 24,  32, 60, "LOAD",   &lv_font_montserrat_12, 3, on_simple_action, const_cast<char *>("load_filament"));
 }
 
 void build_page3_move() {
@@ -1111,15 +1094,15 @@ void build_page3_move() {
         lv_obj_clear_flag(g_sec_bord[i], LV_OBJ_FLAG_CLICKABLE);
     }
 
-    // Sector icons + crisp labels inside centroids
-    g_sec_ico[0] = make_icon_img(g_p3_layer, &ui_ico_ztilt_24, g_col_bed,   LV_ALIGN_CENTER, -58, -34);
-    g_sec_lbl[0] = make_lbl(g_p3_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER, -58, -10, "Z-TILT");
+    // Sector icons + crisp labels safely inside R=43..96 curved sectors
+    g_sec_ico[0] = make_icon_img(g_p3_layer, &ui_ico_ztilt_24, g_col_bed,   LV_ALIGN_CENTER, -62, -40);
+    g_sec_lbl[0] = make_lbl(g_p3_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER, -64, -18, "Z-TILT");
 
-    g_sec_ico[1] = make_icon_img(g_p3_layer, &ui_ico_mesh_24,  g_col_text,  LV_ALIGN_CENTER,  58, -34);
-    g_sec_lbl[1] = make_lbl(g_p3_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER,  58, -10, "MESH");
+    g_sec_ico[1] = make_icon_img(g_p3_layer, &ui_ico_mesh_24,  g_col_text,  LV_ALIGN_CENTER,  62, -40);
+    g_sec_lbl[1] = make_lbl(g_p3_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER,  64, -18, "MESH");
 
-    g_sec_ico[2] = make_icon_img(g_p3_layer, &ui_ico_power_24, g_col_muted, LV_ALIGN_CENTER,   0,  56);
-    g_sec_lbl[2] = make_lbl(g_p3_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER,   0,  78, "OFF");
+    g_sec_ico[2] = make_icon_img(g_p3_layer, &ui_ico_power_24, g_col_muted, LV_ALIGN_CENTER,   0,  60);
+    g_sec_lbl[2] = make_lbl(g_p3_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER,   0,  80, "OFF");
 
     // Full-screen polar hit layer for curved sectors (below central HOME medallion)
     g_p3_hit = lv_obj_create(g_p3_layer);
@@ -1137,50 +1120,50 @@ void build_page3_move() {
 
 void build_page4_settings() {
     g_p4_layer = make_sublayer(g_pages_root);
-    g_p4_title = make_lbl(g_p4_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -76, "SETTINGS");
+    g_p4_title = make_lbl(g_p4_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -80, "SETTINGS");
 
-    make_pill(g_p4_layer, 38, 30, -56, -40, "\xE2\x88\x92", &lv_font_montserrat_16, 3, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
-    g_set_bl_val = make_lbl(g_p4_layer, &lv_font_montserrat_14, g_col_text, LV_ALIGN_CENTER, 0, -40, "BL 16/16");
-    make_pill(g_p4_layer, 38, 30,  56, -40, "+",              &lv_font_montserrat_16, 0, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(1)));
+    make_pill(g_p4_layer, 34, 28, -58, -48, "\xE2\x88\x92", &lv_font_montserrat_16, 3, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
+    g_set_bl_val = make_lbl(g_p4_layer, &lv_font_montserrat_14, g_col_text, LV_ALIGN_CENTER, 0, -48, "BL 16");
+    make_pill(g_p4_layer, 34, 28,  58, -48, "+",              &lv_font_montserrat_16, 0, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(1)));
 
-    make_pill(g_p4_layer, 74, 34, -41, -2, "ROT 0\xC2\xB0", &lv_font_montserrat_12, 1, on_set_rot, nullptr, &g_set_lbl_rot);
-    make_pill(g_p4_layer, 74, 34,  41, -2, "GIF ON",        &lv_font_montserrat_12, 2, on_set_gif, nullptr, &g_set_lbl_gif);
+    make_pill(g_p4_layer, 72, 30, -40, -10, "ROT 0\xC2\xB0", &lv_font_montserrat_12, 1, on_set_rot, nullptr, &g_set_lbl_rot);
+    make_pill(g_p4_layer, 72, 30,  40, -10, "GIF ON",        &lv_font_montserrat_12, 2, on_set_gif, nullptr, &g_set_lbl_gif);
 
-    make_pill(g_p4_layer, 74, 30, -41, 36, "SLP OFF", &lv_font_montserrat_12, 3, on_set_sleep, nullptr, &g_set_lbl_slp);
-    make_pill(g_p4_layer, 74, 30,  41, 36, "INFO",    &lv_font_montserrat_12, 1, on_open_info);
+    make_pill(g_p4_layer, 72, 30, -40, 28, "SLP OFF", &lv_font_montserrat_12, 3, on_set_sleep, nullptr, &g_set_lbl_slp);
+    make_pill(g_p4_layer, 72, 30,  40, 28, "INFO",    &lv_font_montserrat_12, 1, on_open_info);
 
-    make_pill(g_p4_layer, 74, 24, 0, 70, "REBOOT", &lv_font_montserrat_12, 5, on_ask_reboot);
+    make_pill(g_p4_layer, 76, 26, 0, 66, "REBOOT", &lv_font_montserrat_12, 5, on_ask_reboot);
 }
 
 void build_ov_print() {
     g_ov_prt_layer = make_sublayer(g_ov_root);
     g_ov_prt_arc   = make_ring_arc(g_ov_prt_layer, 214, 7, 270, 360);
-    g_ov_prt_title = make_lbl(g_ov_prt_layer, &lv_font_montserrat_14, g_col_text,  LV_ALIGN_CENTER, 0, -76, "PRINTING");
+    g_ov_prt_title = make_lbl(g_ov_prt_layer, &lv_font_montserrat_14, g_col_text,  LV_ALIGN_CENTER, 0, -74, "PRINTING");
     g_ov_prt_sub   = make_lbl(g_ov_prt_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -58, "0%");
 
-    g_ov_prt_btn_pause = make_icon_medallion(g_ov_prt_layer, 62, -42, -14, &ui_ico_pause_24,  "PAUSE",  5, true,  on_prt_pause_toggle, nullptr, &g_ov_prt_ico_pause, &g_ov_prt_lbl_pause);
-    make_icon_medallion(g_ov_prt_layer,                      62,  42, -14, &ui_ico_nozzle_24, "TEMP",   7, false, on_prt_temp);
-    make_icon_medallion(g_ov_prt_layer,                      64,   0,  40, &ui_ico_cross_20,  "CANCEL", 6, true,  on_prt_ask_cancel);
+    g_ov_prt_btn_pause = make_icon_medallion(g_ov_prt_layer, 58, -44, -18, &ui_ico_pause_24,  "PAUSE",  5, true,  on_prt_pause_toggle, nullptr, &g_ov_prt_ico_pause, &g_ov_prt_lbl_pause);
+    make_icon_medallion(g_ov_prt_layer,                      58,  44, -18, &ui_ico_nozzle_24, "TEMP",   7, false, on_prt_temp);
+    make_icon_medallion(g_ov_prt_layer,                      58,   0,  34, &ui_ico_cross_20,  "CANCEL", 6, true,  on_prt_ask_cancel);
 
-    make_pill(g_ov_prt_layer, 68, 24, 0, 84, "CLOSE", &lv_font_montserrat_12, 3, on_ov_close);
+    make_pill(g_ov_prt_layer, 64, 22, 0, 82, "CLOSE", &lv_font_montserrat_12, 3, on_ov_close);
 }
 
 void build_ov_cancel() {
     g_ov_cancel_layer = make_sublayer(g_ov_root);
     g_ov_cancel_title = make_lbl(g_ov_cancel_layer, &lv_font_montserrat_16, g_col_err,   LV_ALIGN_CENTER, 0, -52, "CANCEL PRINT?");
-    g_ov_cancel_sub   = make_lbl(g_ov_cancel_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -28, "Stop active job");
+    g_ov_cancel_sub   = make_lbl(g_ov_cancel_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -30, "Stop active job");
 
-    make_icon_medallion(g_ov_cancel_layer, 64, -44, 18, &ui_ico_check_20, "KEEP", 4, true, on_cancel_keep);
-    make_icon_medallion(g_ov_cancel_layer, 64,  44, 18, &ui_ico_cross_20, "STOP", 6, true, on_cancel_stop);
+    make_icon_medallion(g_ov_cancel_layer, 60, -44, 18, &ui_ico_check_20, "KEEP", 4, true, on_cancel_keep);
+    make_icon_medallion(g_ov_cancel_layer, 60,  44, 18, &ui_ico_cross_20, "STOP", 6, true, on_cancel_stop);
 }
 
 void build_ov_reboot() {
     g_ov_reboot_layer = make_sublayer(g_ov_root);
-    g_ov_reboot_title = make_lbl(g_ov_reboot_layer, &lv_font_montserrat_16, g_col_warn,  LV_ALIGN_CENTER, 0, -48, "REBOOT?");
-    g_ov_reboot_sub   = make_lbl(g_ov_reboot_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -24, "Print is unaffected");
+    g_ov_reboot_title = make_lbl(g_ov_reboot_layer, &lv_font_montserrat_16, g_col_warn,  LV_ALIGN_CENTER, 0, -52, "REBOOT?");
+    g_ov_reboot_sub   = make_lbl(g_ov_reboot_layer, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, -30, "Print is unaffected");
 
-    make_icon_medallion(g_ov_reboot_layer, 64, -44, 18, &ui_ico_cross_20, "NO",  7, false, on_ov_close);
-    make_icon_medallion(g_ov_reboot_layer, 64,  44, 18, &ui_ico_check_20, "YES", 5, true,  on_reboot_yes);
+    make_icon_medallion(g_ov_reboot_layer, 60, -44, 18, &ui_ico_cross_20, "NO",  7, false, on_ov_close);
+    make_icon_medallion(g_ov_reboot_layer, 60,  44, 18, &ui_ico_check_20, "YES", 5, true,  on_reboot_yes);
 }
 
 void build_ov_info() {

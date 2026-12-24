@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Knomi-USB Config Studio — Browser-based USB-C UI with interactive 240x240 display simulator.
+"""Knomi-USB Config Studio — Browser-based USB-C UI with interactive 240x240 display simulator
+and persistent Save/Share Presets.
 
 Works in TWO modes:
 1. Embedded inside `knomi_usb_bridge.py --web-port 6969` on the Linux Klipper host
@@ -13,14 +14,14 @@ import argparse
 import base64
 import json
 import logging
+import pathlib
+import re
 import threading
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
-
-LOG = logging.getLogger("knomi_studio")
 
 from knomi_gifs import (
     CANONICAL_SLOTS,
@@ -30,6 +31,133 @@ from knomi_gifs import (
     normalize_slot_name,
 )
 
+LOG = logging.getLogger("knomi_studio")
+
+PRESET_SCHEMA = "knomi-usb-preset-v1"
+PRESET_KEYS = (
+    "accent",
+    "value",
+    "bed",
+    "bg",
+    "brightness",
+    "stale_brightness",
+    "rotation",
+    "default_page",
+    "use_gifs",
+    "gif_temps",
+    "print_gif",
+)
+
+BUILTIN_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "classic-crimson",
+        "name": "Classic Crimson",
+        "builtin": True,
+        "config": {
+            "accent": "#C02F30",
+            "value": "#FFD164",
+            "bed": "#38BDF8",
+            "bg": "#000000",
+            "brightness": 16,
+            "stale_brightness": 10,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+        },
+    },
+    {
+        "id": "ruby-stealth",
+        "name": "Ruby Stealth",
+        "builtin": True,
+        "config": {
+            "accent": "#E11D48",
+            "value": "#F8FAFC",
+            "bed": "#38BDF8",
+            "bg": "#000000",
+            "brightness": 14,
+            "stale_brightness": 6,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+        },
+    },
+    {
+        "id": "cyber-cyan",
+        "name": "Cyber Cyan",
+        "builtin": True,
+        "config": {
+            "accent": "#06B6D4",
+            "value": "#FDE047",
+            "bed": "#818CF8",
+            "bg": "#000000",
+            "brightness": 16,
+            "stale_brightness": 10,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+        },
+    },
+    {
+        "id": "matrix-green",
+        "name": "Matrix",
+        "builtin": True,
+        "config": {
+            "accent": "#22C55E",
+            "value": "#BBF7D0",
+            "bed": "#38BDF8",
+            "bg": "#000000",
+            "brightness": 15,
+            "stale_brightness": 8,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+        },
+    },
+    {
+        "id": "amber-night",
+        "name": "Amber Night",
+        "builtin": True,
+        "config": {
+            "accent": "#F59E0B",
+            "value": "#FEF08A",
+            "bed": "#FB7185",
+            "bg": "#000000",
+            "brightness": 8,
+            "stale_brightness": 4,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+        },
+    },
+    {
+        "id": "ultraviolet",
+        "name": "Ultraviolet",
+        "builtin": True,
+        "config": {
+            "accent": "#A855F7",
+            "value": "#F0ABFC",
+            "bed": "#38BDF8",
+            "bg": "#000000",
+            "brightness": 16,
+            "stale_brightness": 10,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+        },
+    },
+]
 
 PREVIEW_PRESETS: dict[str, dict[str, Any]] = {
     "standby": {"st": "standby", "ks": "ready", "nt": 32.0, "ntg": 0.0, "bt": 29.0, "btg": 0.0, "pr": 0.0, "v": 0.0, "ev": 0.0, "a": 12000, "fu": 0.0},
@@ -45,15 +173,156 @@ PREVIEW_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
+    """Extract and validate known config fields for a portable preset."""
+    out: dict[str, Any] = {}
+    for color_key in ("accent", "value", "bed", "bg"):
+        val = str(raw.get(color_key) or "").strip()
+        if re.fullmatch(r"#?[0-9a-fA-F]{6}", val):
+            out[color_key] = ("#" + val.lstrip("#")).upper()
+    if "brightness" in raw:
+        out["brightness"] = max(1, min(16, int(raw["brightness"])))
+    if "stale_brightness" in raw:
+        out["stale_brightness"] = max(1, min(16, int(raw["stale_brightness"])))
+    if "rotation" in raw:
+        out["rotation"] = int(raw["rotation"]) % 4
+    if "default_page" in raw:
+        out["default_page"] = max(0, min(2, int(raw["default_page"])))
+    for bool_key in ("use_gifs", "gif_temps", "print_gif"):
+        if bool_key in raw:
+            out[bool_key] = bool(raw[bool_key])
+    if not out:
+        raise ValueError("Preset contains no valid display settings")
+    return out
+
+
+def encode_share_code(name: str, config: dict[str, Any]) -> str:
+    """Encode a preset into a compact copyable `KNOMI1:<base64url>` share code."""
+    doc = {"schema": PRESET_SCHEMA, "name": name[:40], "config": sanitize_preset_config(config)}
+    raw = json.dumps(doc, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"KNOMI1:{b64}"
+
+
+def decode_share_payload(text_or_obj: Any) -> dict[str, Any]:
+    """Decode either a `KNOMI1:<base64url>` share code or a JSON preset object."""
+    if isinstance(text_or_obj, str):
+        s = text_or_obj.strip()
+        # Accept full share URL containing ?preset=KNOMI1:...
+        if "preset=" in s:
+            parsed = urllib.parse.urlparse(s)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if qs.get("preset"):
+                s = qs["preset"][0].strip()
+        if s.upper().startswith("KNOMI1:"):
+            b64 = s[7:].strip()
+            pad = "=" * ((4 - len(b64) % 4) % 4)
+            raw = base64.urlsafe_b64decode(b64 + pad)
+            obj = json.loads(raw.decode("utf-8"))
+        else:
+            obj = json.loads(s)
+    elif isinstance(text_or_obj, dict):
+        obj = text_or_obj
+    else:
+        raise ValueError("Invalid preset payload")
+
+    if not isinstance(obj, dict):
+        raise ValueError("Preset must be a JSON object")
+
+    name = str(obj.get("name") or "Imported Preset").strip()[:40] or "Imported Preset"
+    cfg_src = obj.get("config") if isinstance(obj.get("config"), dict) else obj
+    cfg = sanitize_preset_config(cfg_src)
+    return {"schema": PRESET_SCHEMA, "name": name, "config": cfg}
+
+
+class PresetStore:
+    """Thread-safe JSON file store for user-saved presets on the host."""
+
+    def __init__(self, path: Optional[pathlib.Path] = None) -> None:
+        self.path = path or (pathlib.Path(__file__).resolve().parent / "presets.json")
+        self._lock = threading.RLock()
+
+    def _load_user(self) -> list[dict[str, Any]]:
+        if not self.path.is_file():
+            return []
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [p for p in data if isinstance(p, dict) and p.get("id") and p.get("name") and isinstance(p.get("config"), dict)]
+        except Exception as exc:
+            LOG.warning("Failed reading %s: %s", self.path, exc)
+        return []
+
+    def _save_user(self, items: list[dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.path)
+
+    def list_all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for p in BUILTIN_PRESETS:
+                item = dict(p)
+                item["share_code"] = encode_share_code(item["name"], item["config"])
+                out.append(item)
+            for p in self._load_user():
+                item = {
+                    "id": str(p["id"]),
+                    "name": str(p["name"])[:40],
+                    "builtin": False,
+                    "config": sanitize_preset_config(p["config"]),
+                }
+                item["share_code"] = encode_share_code(item["name"], item["config"])
+                out.append(item)
+            return out
+
+    def save(self, name: str, config: dict[str, Any], preset_id: Optional[str] = None) -> dict[str, Any]:
+        clean_name = name.strip()[:40]
+        if not clean_name:
+            raise ValueError("Preset name is required")
+        clean_cfg = sanitize_preset_config(config)
+        slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-") or "preset"
+        pid = preset_id or f"user-{slug}"
+        if any(b["id"] == pid for b in BUILTIN_PRESETS):
+            pid = f"user-{slug}"
+
+        with self._lock:
+            items = self._load_user()
+            entry = {"id": pid, "name": clean_name, "config": clean_cfg}
+            replaced = False
+            for idx, existing in enumerate(items):
+                if existing.get("id") == pid or existing.get("name", "").lower() == clean_name.lower():
+                    items[idx] = entry
+                    replaced = True
+                    break
+            if not replaced:
+                items.append(entry)
+            self._save_user(items)
+            return {**entry, "builtin": False, "share_code": encode_share_code(clean_name, clean_cfg)}
+
+    def delete(self, preset_id: str) -> bool:
+        if any(b["id"] == preset_id for b in BUILTIN_PRESETS):
+            raise ValueError("Built-in presets cannot be deleted")
+        with self._lock:
+            items = self._load_user()
+            new_items = [p for p in items if p.get("id") != preset_id]
+            if len(new_items) == len(items):
+                return False
+            self._save_user(new_items)
+            return True
+
+
 class StandaloneBackend:
     """Direct USB-C backend when running `knomi_studio.py` standalone."""
 
-    def __init__(self) -> None:
+    def __init__(self, preset_store: Optional[PresetStore] = None) -> None:
         self.embedded = False
         self.lock = threading.RLock()
         self.client: Optional[KnomiUsbClient] = None
         self.port: Optional[str] = None
         self.preview_seq = 0
+        self.presets = preset_store or PresetStore()
         self.upload_progress: dict[str, Any] = {"busy": False, "slot": "", "done": 0, "total": 0, "kbps": 0.0}
 
     def connect(self, port: str) -> dict[str, Any]:
@@ -90,26 +359,20 @@ class StandaloneBackend:
     def snapshot(self, force: bool = False) -> dict[str, Any]:
         with self.lock:
             ports = list_serial_ports()
-            if self.client is None or not self.client.is_open:
-                return {
-                    "embedded": False,
-                    "connected": False,
-                    "port": None,
-                    "ports": ports,
-                    "slots": list(CANONICAL_SLOTS),
-                    "upload": dict(self.upload_progress),
-                }
-            return {
+            base: dict[str, Any] = {
                 "embedded": False,
-                "connected": True,
-                "port": self.port,
+                "connected": bool(self.client and self.client.is_open),
+                "port": self.port if (self.client and self.client.is_open) else None,
                 "ports": ports,
                 "slots": list(CANONICAL_SLOTS),
-                "config": self.client.get_config(),
-                "gifs": self.client.list_gifs(),
-                "heartbeat": self.client.last_heartbeat,
+                "presets": self.presets.list_all(),
                 "upload": dict(self.upload_progress),
             }
+            if self.client and self.client.is_open:
+                base["config"] = self.client.get_config()
+                base["gifs"] = self.client.list_gifs()
+                base["heartbeat"] = self.client.last_heartbeat
+            return base
 
     def _require(self) -> KnomiUsbClient:
         if self.client is None or not self.client.is_open:
@@ -169,9 +432,10 @@ class StandaloneBackend:
 class EmbeddedBridgeBackend:
     """Adapter used when the Web UI runs inside `knomi_usb_bridge.py` on the Linux Klipper host."""
 
-    def __init__(self, ctrl: Any) -> None:
+    def __init__(self, ctrl: Any, preset_store: Optional[PresetStore] = None) -> None:
         self.embedded = True
         self.ctrl = ctrl
+        self.presets = preset_store or PresetStore()
 
     def connect(self, port: str) -> dict[str, Any]:
         return self.snapshot(force=True)
@@ -202,6 +466,7 @@ class EmbeddedBridgeBackend:
         out = self.telemetry()
         out["ports"] = []
         out["slots"] = list(CANONICAL_SLOTS)
+        out["presets"] = self.presets.list_all()
         if out["connected"]:
             try:
                 out["config"] = self.ctrl.get_config(force=force)
@@ -255,7 +520,7 @@ HTML_PAGE = r"""<!doctype html>
     margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     background: var(--bg); color: var(--text); padding: 18px;
   }
-  .wrap { max-width: 1180px; margin: 0 auto; }
+  .wrap { max-width: 1200px; margin: 0 auto; }
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
     gap: 12px; padding: 14px 18px; background: var(--panel);
@@ -267,7 +532,7 @@ HTML_PAGE = r"""<!doctype html>
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   select, input[type="text"], button {
     background: #1c2130; color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 11px; font-size: 13px;
+    border-radius: 8px; padding: 7px 10px; font-size: 13px;
   }
   button { cursor: pointer; font-weight: 600; transition: .15s; }
   button:hover { border-color: #475569; background: #252b3d; }
@@ -275,6 +540,7 @@ HTML_PAGE = r"""<!doctype html>
   button.primary:hover { filter: brightness(1.12); }
   button.danger { background: #3b1418; border-color: #7f1d1d; color: #fca5a5; }
   button.active-tab { border-color: var(--gold); color: var(--gold); background: #221d14; }
+  button.xs { padding: 4px 8px; font-size: 11px; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   .klipper-banner {
     display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
@@ -297,12 +563,13 @@ HTML_PAGE = r"""<!doctype html>
     background: #10131b; border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-size: 13px;
   }
   input[type="color"] { width: 32px; height: 26px; border: none; background: transparent; cursor: pointer; }
-  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-  .swatch {
-    display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px;
-    border-radius: 999px; font-size: 12px; background: #10131b; border: 1px solid var(--border);
+  .preset-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 240px; overflow-y: auto; }
+  .preset-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; background: #10131b; border: 1px solid var(--border); border-radius: 10px;
   }
-  .swatch span { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .swatches { display: inline-flex; gap: 3px; align-items: center; }
+  .swatches span { width: 10px; height: 10px; border-radius: 50%; border: 1px solid #334155; display: inline-block; }
   .slot-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
   .slot-row {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -336,7 +603,7 @@ HTML_PAGE = r"""<!doctype html>
   }
   .toast {
     position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--border);
-    padding: 10px 14px; border-radius: 10px; font-size: 13px; display: none; max-width: 380px; z-index: 50;
+    padding: 10px 14px; border-radius: 10px; font-size: 13px; display: none; max-width: 400px; z-index: 50;
   }
   input[type="range"] { width: 145px; accent-color: var(--accent); }
 </style>
@@ -395,63 +662,72 @@ HTML_PAGE = r"""<!doctype html>
       </div>
     </div>
 
-    <!-- Column 2: Theme & Display Settings -->
-    <div class="card">
-      <h2>Theme &amp; Display Settings</h2>
-      <div class="presets">
-        <button class="swatch" onclick="applyPreset('#C02F30','#FFD164','#38BDF8','#000000')"><span style="background:#C02F30"></span>Classic Crimson</button>
-        <button class="swatch" onclick="applyPreset('#E11D48','#F8FAFC','#38BDF8','#000000')"><span style="background:#E11D48"></span>Ruby</button>
-        <button class="swatch" onclick="applyPreset('#06B6D4','#FDE047','#818CF8','#000000')"><span style="background:#06B6D4"></span>Cyber Cyan</button>
-        <button class="swatch" onclick="applyPreset('#22C55E','#BBF7D0','#38BDF8','#000000')"><span style="background:#22C55E"></span>Matrix</button>
-        <button class="swatch" onclick="applyPreset('#F59E0B','#FEF08A','#FB7185','#000000')"><span style="background:#F59E0B"></span>Amber</button>
-        <button class="swatch" onclick="applyPreset('#A855F7','#F0ABFC','#38BDF8','#000000')"><span style="background:#A855F7"></span>Ultraviolet</button>
+    <!-- Column 2: Theme & Display Settings + Save/Share Presets -->
+    <div style="display:flex; flex-direction:column; gap:16px;">
+      <div class="card">
+        <h2>Theme &amp; Display Settings</h2>
+        <div class="colors">
+          <div class="color-box"><span>Accent</span><input type="color" id="cAccent" value="#C02F30" oninput="onDraftEdit()" /></div>
+          <div class="color-box"><span>Values</span><input type="color" id="cValue" value="#FFD164" oninput="onDraftEdit()" /></div>
+          <div class="color-box"><span>Bed</span><input type="color" id="cBed" value="#38BDF8" oninput="onDraftEdit()" /></div>
+          <div class="color-box"><span>Background</span><input type="color" id="cBg" value="#000000" oninput="onDraftEdit()" /></div>
+        </div>
+
+        <div class="field">
+          <label>Live Backlight (<span id="lblBl">16</span>/16)</label>
+          <input type="range" id="rBl" min="1" max="16" value="16" oninput="document.getElementById('lblBl').textContent=this.value; onDraftEdit()" />
+        </div>
+        <div class="field">
+          <label>Stale Backlight (<span id="lblStaleBl">10</span>/16)</label>
+          <input type="range" id="rStaleBl" min="1" max="16" value="10" oninput="document.getElementById('lblStaleBl').textContent=this.value; onDraftEdit()" />
+        </div>
+        <div class="field">
+          <label>Screen Rotation</label>
+          <select id="selRot" onchange="onDraftEdit()">
+            <option value="0">0° (Default)</option>
+            <option value="1">90°</option>
+            <option value="2">180°</option>
+            <option value="3">270°</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Default Boot Page</label>
+          <select id="selPage" onchange="setSimPage(Number(this.value)); onDraftEdit()">
+            <option value="0">Page 0 — Auto (GIFs / Eyes / Print)</option>
+            <option value="1">Page 1 — Temp Cards</option>
+            <option value="2">Page 2 — Pro Telemetry</option>
+          </select>
+        </div>
+        <div class="field">
+          <label><input type="checkbox" id="chkUseGifs" checked onchange="onDraftEdit()" /> Play installed GIFs on Auto page</label>
+        </div>
+        <div class="field">
+          <label><input type="checkbox" id="chkGifTemps" checked onchange="onDraftEdit()" /> Show N/B temps below standby GIF</label>
+        </div>
+        <div class="field">
+          <label><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /> Use printing.gif instead of 360° % gauge</label>
+        </div>
+
+        <div class="row" style="margin-top:12px;">
+          <button class="primary" onclick="saveConfig()">Apply &amp; Save to Display</button>
+          <button class="danger" onclick="resetConfig()">Reset Defaults</button>
+        </div>
       </div>
 
-      <div class="colors">
-        <div class="color-box"><span>Accent</span><input type="color" id="cAccent" value="#C02F30" oninput="onDraftEdit()" /></div>
-        <div class="color-box"><span>Values</span><input type="color" id="cValue" value="#FFD164" oninput="onDraftEdit()" /></div>
-        <div class="color-box"><span>Bed</span><input type="color" id="cBed" value="#38BDF8" oninput="onDraftEdit()" /></div>
-        <div class="color-box"><span>Background</span><input type="color" id="cBg" value="#000000" oninput="onDraftEdit()" /></div>
-      </div>
-
-      <div class="field">
-        <label>Live Backlight (<span id="lblBl">16</span>/16)</label>
-        <input type="range" id="rBl" min="1" max="16" value="16" oninput="document.getElementById('lblBl').textContent=this.value; onDraftEdit()" />
-      </div>
-      <div class="field">
-        <label>Stale Backlight (<span id="lblStaleBl">10</span>/16)</label>
-        <input type="range" id="rStaleBl" min="1" max="16" value="10" oninput="document.getElementById('lblStaleBl').textContent=this.value; onDraftEdit()" />
-      </div>
-      <div class="field">
-        <label>Screen Rotation</label>
-        <select id="selRot" onchange="onDraftEdit()">
-          <option value="0">0° (Default)</option>
-          <option value="1">90°</option>
-          <option value="2">180°</option>
-          <option value="3">270°</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Default Boot Page</label>
-        <select id="selPage" onchange="setSimPage(Number(this.value)); onDraftEdit()">
-          <option value="0">Page 0 — Auto (GIFs / Eyes / Print)</option>
-          <option value="1">Page 1 — Temp Cards</option>
-          <option value="2">Page 2 — Pro Telemetry</option>
-        </select>
-      </div>
-      <div class="field">
-        <label><input type="checkbox" id="chkUseGifs" checked onchange="onDraftEdit()" /> Play installed GIFs on Auto page</label>
-      </div>
-      <div class="field">
-        <label><input type="checkbox" id="chkGifTemps" checked onchange="onDraftEdit()" /> Show N/B temps below standby GIF</label>
-      </div>
-      <div class="field">
-        <label><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /> Use printing.gif instead of 360° % gauge</label>
-      </div>
-
-      <div class="row" style="margin-top:14px;">
-        <button class="primary" onclick="saveConfig()">Apply &amp; Save to Display</button>
-        <button class="danger" onclick="resetConfig()">Reset Defaults</button>
+      <div class="card">
+        <h2>Save &amp; Share Presets</h2>
+        <div class="row">
+          <input type="text" id="presetName" placeholder="Preset name (e.g. Night Mode)" style="flex:1; min-width:140px;" />
+          <button class="primary" onclick="saveCurrentPreset()">Save Preset</button>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button class="xs" onclick="copyDraftShareCode()">Copy Share Code</button>
+          <button class="xs" onclick="copyDraftShareUrl()">Copy Share Link</button>
+          <button class="xs" onclick="exportDraftJson()">Export .json</button>
+          <button class="xs" onclick="importFromPrompt()">Import Code</button>
+          <button class="xs" onclick="document.getElementById('presetFilePicker').click()">Import .json</button>
+        </div>
+        <div class="preset-list" id="presetList"></div>
       </div>
     </div>
 
@@ -473,6 +749,7 @@ HTML_PAGE = r"""<!doctype html>
 </div>
 
 <input type="file" id="filePicker" accept=".gif,.c" style="display:none" />
+<input type="file" id="presetFilePicker" accept=".json" style="display:none" />
 <div id="toast" class="toast"></div>
 
 <script>
@@ -483,13 +760,14 @@ let dirty = false;
 let simPage = 0;
 let localGifUrl = null;
 let installedGifs = {};
+let allPresets = [];
 
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.style.display = 'block';
   clearTimeout(window._tt);
-  window._tt = setTimeout(() => el.style.display = 'none', 3400);
+  window._tt = setTimeout(() => el.style.display = 'none', 3600);
 }
 
 async function api(path, body) {
@@ -504,10 +782,10 @@ async function api(path, body) {
 
 function getDraft() {
   return {
-    accent: document.getElementById('cAccent').value,
-    value: document.getElementById('cValue').value,
-    bed: document.getElementById('cBed').value,
-    bg: document.getElementById('cBg').value,
+    accent: document.getElementById('cAccent').value.toUpperCase(),
+    value: document.getElementById('cValue').value.toUpperCase(),
+    bed: document.getElementById('cBed').value.toUpperCase(),
+    bg: document.getElementById('cBg').value.toUpperCase(),
     brightness: Number(document.getElementById('rBl').value),
     stale_brightness: Number(document.getElementById('rStaleBl').value),
     rotation: Number(document.getElementById('selRot').value),
@@ -516,6 +794,32 @@ function getDraft() {
     gif_temps: document.getElementById('chkGifTemps').checked,
     print_gif: document.getElementById('chkPrintGif').checked,
   };
+}
+
+function applyConfigToForm(c, markDirty = false) {
+  if (!c) return;
+  if (c.accent) document.getElementById('cAccent').value = c.accent;
+  if (c.value) document.getElementById('cValue').value = c.value;
+  if (c.bed) document.getElementById('cBed').value = c.bed;
+  if (c.bg) document.getElementById('cBg').value = c.bg;
+  if (c.brightness !== undefined) {
+    document.getElementById('rBl').value = c.brightness;
+    document.getElementById('lblBl').textContent = c.brightness;
+  }
+  if (c.stale_brightness !== undefined) {
+    document.getElementById('rStaleBl').value = c.stale_brightness;
+    document.getElementById('lblStaleBl').textContent = c.stale_brightness;
+  }
+  if (c.rotation !== undefined) document.getElementById('selRot').value = String(c.rotation);
+  if (c.default_page !== undefined) {
+    document.getElementById('selPage').value = String(c.default_page);
+    setSimPage(Number(c.default_page));
+  }
+  if (c.use_gifs !== undefined) document.getElementById('chkUseGifs').checked = !!c.use_gifs;
+  if (c.gif_temps !== undefined) document.getElementById('chkGifTemps').checked = !!c.gif_temps;
+  if (c.print_gif !== undefined) document.getElementById('chkPrintGif').checked = !!c.print_gif;
+  setDirty(markDirty);
+  drawSimulator();
 }
 
 function setDirty(flag) {
@@ -528,14 +832,6 @@ function onDraftEdit() {
   drawSimulator();
 }
 
-function applyPreset(acc, val, bed, bg) {
-  document.getElementById('cAccent').value = acc;
-  document.getElementById('cValue').value = val;
-  document.getElementById('cBed').value = bed;
-  document.getElementById('cBg').value = bg;
-  onDraftEdit();
-}
-
 function setSimPage(p) {
   simPage = ((p % 3) + 3) % 3;
   for (let i = 0; i < 3; i++) {
@@ -544,9 +840,7 @@ function setSimPage(p) {
   drawSimulator();
 }
 
-function cycleSimPage() {
-  setSimPage((simPage + 1) % 3);
-}
+function cycleSimPage() { setSimPage((simPage + 1) % 3); }
 
 function onSimStateChange() {
   if (localGifUrl) {
@@ -565,7 +859,6 @@ function hexDim(hex, scale) {
   return `rgb(${r},${g},${b})`;
 }
 
-// Interactive 240x240 Canvas Simulator matching firmware ui.cpp
 function drawSimulator() {
   const cfg = getDraft();
   const st = document.getElementById('simStateSel').value;
@@ -574,7 +867,6 @@ function drawSimulator() {
   const ctx = canvas.getContext('2d');
   const now = performance.now();
 
-  // Rotation & brightness visual simulation
   const deg = cfg.rotation * 90;
   canvas.style.transform = `rotate(${deg}deg)`;
   const gifImg = document.getElementById('gifPreviewImg');
@@ -582,7 +874,6 @@ function drawSimulator() {
   const activeBl = isStale ? cfg.stale_brightness : cfg.brightness;
   document.getElementById('screenClip').style.filter = `brightness(${0.35 + (activeBl / 16) * 0.65})`;
 
-  // Background
   ctx.fillStyle = cfg.bg;
   ctx.fillRect(0, 0, 240, 240);
 
@@ -609,7 +900,6 @@ function drawSimulator() {
     }
     ctx.restore();
   };
-
   const drawText = (txt, x, y, size, col, weight = 600, opa = 1) => {
     ctx.save();
     ctx.globalAlpha = opa;
@@ -620,7 +910,6 @@ function drawSimulator() {
     ctx.fillText(txt, x, y);
     ctx.restore();
   };
-
   const drawRoundRect = (x, y, w, h, r, fill, stroke = null, lw = 2) => {
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, r);
@@ -637,13 +926,7 @@ function drawSimulator() {
     } else if (st === 'printing') {
       drawArc(104, 16, -90, 270, 0.62, accDk, cfg.accent);
       drawText('62%', 120, 84, 46, cfg.value, 700);
-      // 3 vertical motion bars
-      const bars = [
-        { x: 87, h: 32, col: cfg.accent },
-        { x: 113, h: 24, col: '#4ADE80' },
-        { x: 139, h: 30, col: cfg.value },
-      ];
-      bars.forEach(b => {
+      [{ x: 87, h: 32, col: cfg.accent }, { x: 113, h: 24, col: '#4ADE80' }, { x: 139, h: 30, col: cfg.value }].forEach(b => {
         drawRoundRect(b.x, 118, 14, 42, 7, '#241B1C');
         drawRoundRect(b.x, 160 - b.h, 14, b.h, 7, b.col);
       });
@@ -683,14 +966,12 @@ function drawSimulator() {
   } else if (simPage === 1) {
     drawArc(113, 6, -90, 270, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? '#F59E0B' : cfg.accent);
     drawText(isStale ? 'STALE 3s' : st.toUpperCase().replace('_',' '), 120, 32, 13, isStale ? '#F59E0B' : cfg.value, 700);
-    // Nozzle card
     drawRoundRect(29, 63, 86, 114, 16, cardBg, cfg.accent, 2);
     drawText('NOZZLE', 72, 79, 11, cfg.accent, 700);
     drawText('220°', 72, 106, 23, cfg.value, 700, isStale ? 0.5 : 1);
     drawRoundRect(41, 130, 62, 8, 4, '#282428');
     drawRoundRect(41, 130, 56, 8, 4, cfg.accent);
     drawText('/ 220°', 72, 158, 13, '#F8FAFC', 600);
-    // Bed card
     drawRoundRect(125, 63, 86, 114, 16, cardBg, cfg.bed, 2);
     drawText('BED', 168, 79, 11, cfg.bed, 700);
     drawText('60°', 168, 106, 23, cfg.value, 700, isStale ? 0.5 : 1);
@@ -717,12 +998,125 @@ function drawSimulator() {
     drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 206, 13, isStale ? '#F59E0B' : cfg.value, 700);
   }
 
-  // Page dots
   [-12, 0, 12].forEach((dx, i) => {
     const w = (i === simPage) ? 10 : 5;
     drawRoundRect(120 + dx - w/2, 224, w, 5, 3, (i === simPage) ? cfg.accent : '#3A3A44');
   });
 }
+
+function renderPresets(presets) {
+  allPresets = presets || [];
+  const root = document.getElementById('presetList');
+  root.innerHTML = '';
+  allPresets.forEach(p => {
+    const c = p.config || {};
+    const row = document.createElement('div');
+    row.className = 'preset-row';
+    row.innerHTML = `
+      <div class="row" style="gap:7px;">
+        <span class="swatches">
+          <span style="background:${c.accent||'#C02F30'}"></span>
+          <span style="background:${c.value||'#FFD164'}"></span>
+          <span style="background:${c.bed||'#38BDF8'}"></span>
+          <span style="background:${c.bg||'#000000'}"></span>
+        </span>
+        <span class="slot-name">${p.name}</span>
+      </div>
+      <div class="row" style="gap:5px;">
+        <button class="xs" onclick="loadPresetById('${p.id}')">Preview</button>
+        <button class="xs" onclick="copyText('${p.share_code}', 'Copied share code for ${p.name.replace(/'/g,'')}')">Share</button>
+        ${p.builtin ? '' : `<button class="xs danger" onclick="deletePreset('${p.id}')">Del</button>`}
+      </div>`;
+    root.appendChild(row);
+  });
+}
+
+function loadPresetById(id) {
+  const p = allPresets.find(x => x.id === id);
+  if (!p) return;
+  applyConfigToForm(p.config, true);
+  toast(`Loaded "${p.name}" into preview — click Apply & Save to push to display`);
+}
+
+async function saveCurrentPreset() {
+  const name = document.getElementById('presetName').value.trim();
+  if (!name) return toast('Enter a preset name first');
+  try {
+    await api('/api/presets/save', { name, config: getDraft() });
+    document.getElementById('presetName').value = '';
+    toast(`Saved preset "${name}"`);
+    await loadFullState(false);
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+async function deletePreset(id) {
+  try {
+    await api('/api/presets/delete', { id });
+    toast('Deleted preset');
+    await loadFullState(false);
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+async function copyText(txt, okMsg) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast(okMsg);
+  } catch (_) {
+    prompt('Copy share string:', txt);
+  }
+}
+
+async function copyDraftShareCode() {
+  try {
+    const name = document.getElementById('presetName').value.trim() || 'Custom Theme';
+    const res = await api('/api/presets/encode', { name, config: getDraft() });
+    await copyText(res.share_code, 'Copied KNOMI1 share code to clipboard!');
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+async function copyDraftShareUrl() {
+  try {
+    const name = document.getElementById('presetName').value.trim() || 'Custom Theme';
+    const res = await api('/api/presets/encode', { name, config: getDraft() });
+    const url = `${window.location.origin}/?preset=${encodeURIComponent(res.share_code)}`;
+    await copyText(url, 'Copied shareable Studio link to clipboard!');
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+function exportDraftJson() {
+  const name = document.getElementById('presetName').value.trim() || 'custom-theme';
+  const doc = { schema: 'knomi-usb-preset-v1', name, config: getDraft() };
+  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `knomi-preset-${name.toLowerCase().replace(/[^a-z0-9]+/g,'-')}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Exported preset JSON');
+}
+
+async function importPresetPayload(payload, saveToHost = true) {
+  const res = await api('/api/presets/import', { payload, save: saveToHost });
+  applyConfigToForm(res.config, true);
+  toast(`Imported "${res.name}" — previewing now (click Apply & Save to push to display)`);
+  if (saveToHost) await loadFullState(false);
+}
+
+async function importFromPrompt() {
+  const txt = prompt('Paste a KNOMI1:... share code, share URL, or preset JSON:');
+  if (!txt) return;
+  try { await importPresetPayload(txt, true); } catch (e) { toast('Import failed: ' + e.message); }
+}
+
+document.getElementById('presetFilePicker').addEventListener('change', async (ev) => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  try {
+    const txt = await f.text();
+    await importPresetPayload(txt, true);
+  } catch (e) { toast('Import failed: ' + e.message); }
+  ev.target.value = '';
+});
 
 function renderTelemetryOnly(s) {
   connected = !!s.connected;
@@ -764,6 +1158,8 @@ function renderTelemetryOnly(s) {
 
 function renderFullState(s) {
   renderTelemetryOnly(s);
+  if (s.presets) renderPresets(s.presets);
+
   if (embedded) {
     document.getElementById('portControls').innerHTML = `<button onclick="loadFullState(true)">Refresh</button>`;
   } else {
@@ -791,22 +1187,8 @@ function renderFullState(s) {
     return;
   }
 
-  // Only populate form inputs when user does not have unsaved edits
   if (!dirty && s.config) {
-    const c = s.config;
-    document.getElementById('cAccent').value = c.accent || '#C02F30';
-    document.getElementById('cValue').value = c.value || '#FFD164';
-    document.getElementById('cBed').value = c.bed || '#38BDF8';
-    document.getElementById('cBg').value = c.bg || '#000000';
-    document.getElementById('rBl').value = c.brightness || 16;
-    document.getElementById('lblBl').textContent = c.brightness || 16;
-    document.getElementById('rStaleBl').value = c.stale_brightness || 10;
-    document.getElementById('lblStaleBl').textContent = c.stale_brightness || 10;
-    document.getElementById('selRot').value = String(c.rotation ?? 0);
-    document.getElementById('selPage').value = String(c.default_page ?? 0);
-    document.getElementById('chkUseGifs').checked = c.use_gifs !== false;
-    document.getElementById('chkGifTemps').checked = c.gif_temps !== false;
-    document.getElementById('chkPrintGif').checked = !!c.print_gif;
+    applyConfigToForm(s.config, false);
   }
 
   const g = s.gifs || {};
@@ -847,8 +1229,7 @@ function renderSlots(slots, files) {
 
 async function loadFullState(force = false) {
   try {
-    const url = force ? '/api/state?force=1' : '/api/state';
-    renderFullState(await api(url));
+    renderFullState(await api(force ? '/api/state?force=1' : '/api/state'));
   } catch (e) { toast(e.message); }
 }
 
@@ -857,9 +1238,7 @@ async function pollTelemetry() {
     const wasConn = connected;
     const t = await api('/api/telemetry');
     renderTelemetryOnly(t);
-    if (t.connected !== wasConn) {
-      await loadFullState(true);
-    }
+    if (t.connected !== wasConn) await loadFullState(true);
   } catch (_) {}
 }
 
@@ -926,7 +1305,6 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
 
-  // If standard GIF, inspect dimensions & show instant preview in circular bezel!
   if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
     const w = bytes[6] | (bytes[7] << 8);
     const h = bytes[8] | (bytes[9] << 8);
@@ -940,7 +1318,6 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
       }
     }
   }
-
   if (bytes.length > 2 * 1024 * 1024) {
     toast(`File too large (${(bytes.length/1024).toFixed(0)} KB; max 2048 KB)`);
     return;
@@ -978,9 +1355,16 @@ async function delGif(slot) {
   } catch (e) { toast('Error: ' + e.message); }
 }
 
-loadFullState(false);
+// Check if page was opened with a shared preset link (?preset=KNOMI1:...)
+(async function init() {
+  await loadFullState(false);
+  const params = new URLSearchParams(window.location.search);
+  const shared = params.get('preset');
+  if (shared) {
+    try { await importPresetPayload(shared, false); } catch (e) { toast('Invalid shared preset: ' + e.message); }
+  }
+})();
 setInterval(() => { if (!document.hidden) pollTelemetry(); }, 2500);
-// Smooth ~15 fps simulator animation loop (eyes blink & ambient ring pulse)
 setInterval(() => { if (!document.hidden) drawSimulator(); }, 66);
 </script>
 </body>
@@ -1008,7 +1392,10 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
             return json.loads(self.rfile.read(length).decode("utf-8"))
 
         def do_GET(self) -> None:
-            if self.path in ("/", "/index.html"):
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+
+            if route in ("/", "/index.html"):
                 body = HTML_PAGE.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1017,17 +1404,24 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(body)
                 return
 
-            if self.path == "/api/telemetry":
+            if route == "/api/telemetry":
                 try:
                     self._send_json(HTTPStatus.OK, backend.telemetry())
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
 
-            if self.path.startswith("/api/state"):
+            if route == "/api/state":
                 try:
-                    force = "force=1" in self.path
+                    force = "force=1" in parsed.query
                     self._send_json(HTTPStatus.OK, backend.snapshot(force=force))
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+
+            if route == "/api/presets":
+                try:
+                    self._send_json(HTTPStatus.OK, {"presets": backend.presets.list_all()})
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
@@ -1082,6 +1476,30 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     slot = normalize_slot_name(str(body.get("slot") or ""))
                     self._send_json(HTTPStatus.OK, backend.delete_gif(slot))
                     return
+                if route == "/api/presets/save":
+                    name = str(body.get("name") or "")
+                    cfg = body.get("config") or {}
+                    self._send_json(HTTPStatus.OK, backend.presets.save(name, cfg))
+                    return
+                if route == "/api/presets/delete":
+                    pid = str(body.get("id") or "")
+                    ok = backend.presets.delete(pid)
+                    self._send_json(HTTPStatus.OK, {"ok": 1 if ok else 0, "id": pid})
+                    return
+                if route == "/api/presets/encode":
+                    name = str(body.get("name") or "Custom Theme")
+                    cfg = body.get("config") or {}
+                    self._send_json(HTTPStatus.OK, {"share_code": encode_share_code(name, cfg)})
+                    return
+                if route == "/api/presets/import":
+                    decoded = decode_share_payload(body.get("payload"))
+                    if body.get("save"):
+                        saved = backend.presets.save(decoded["name"], decoded["config"])
+                        self._send_json(HTTPStatus.OK, saved)
+                    else:
+                        self._send_json(HTTPStatus.OK, decoded)
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             except Exception as exc:
                 LOG.warning("Studio POST %s failed: %s", self.path, exc)

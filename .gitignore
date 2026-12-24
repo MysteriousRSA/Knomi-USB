@@ -17,6 +17,7 @@ venv/
 backups/
 *_full_16MB.bin
 klippy.log
+presets.json
 *.local.*
 .env
 

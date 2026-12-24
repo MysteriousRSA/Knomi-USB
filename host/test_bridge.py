@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import pathlib
+import tempfile
 import unittest
 
 from knomi_usb_bridge import (
@@ -18,6 +20,11 @@ from knomi_gifs import (
     extract_gif_bytes,
     normalize_slot_name,
     parse_framed_reply,
+)
+from knomi_studio import (
+    PresetStore,
+    decode_share_payload,
+    encode_share_code,
 )
 
 
@@ -144,6 +151,37 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(is_printer_active({"st": "standby", "ntg": 210.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
         self.assertTrue(is_printer_active({"st": "printing", "ntg": 0.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
         self.assertTrue(is_printer_active({"st": "standby", "act": "homing", "ntg": 0.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
+
+    def test_preset_store_and_share_code_round_trip(self) -> None:
+        cfg = {
+            "accent": "#06b6d4",
+            "value": "#fde047",
+            "bed": "#818cf8",
+            "bg": "#000000",
+            "brightness": 12,
+            "stale_brightness": 6,
+            "rotation": 2,
+            "default_page": 1,
+            "use_gifs": True,
+            "gif_temps": False,
+            "print_gif": False,
+        }
+        code = encode_share_code("Neon Bench", cfg)
+        self.assertTrue(code.startswith("KNOMI1:"))
+        decoded = decode_share_payload(f"http://kevin.local:6969/?preset={code}")
+        self.assertEqual(decoded["name"], "Neon Bench")
+        self.assertEqual(decoded["config"]["accent"], "#06B6D4")
+        self.assertEqual(decoded["config"]["rotation"], 2)
+        self.assertFalse(decoded["config"]["gif_temps"])
+
+        with tempfile.TemporaryDirectory() as td:
+            store = PresetStore(pathlib.Path(td) / "presets.json")
+            saved = store.save("Neon Bench", cfg)
+            self.assertFalse(saved["builtin"])
+            names = [p["name"] for p in store.list_all()]
+            self.assertIn("Neon Bench", names)
+            self.assertTrue(store.delete(saved["id"]))
+            self.assertNotIn("Neon Bench", [p["name"] for p in store.list_all()])
 
 
 if __name__ == "__main__":

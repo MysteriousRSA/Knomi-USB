@@ -1,0 +1,739 @@
+#include "ui.h"
+
+#include <lvgl.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+
+// Authentic BTT KNOMI V2 Color Palette
+const lv_color_t COL_BG           = lv_color_hex(0x000000);  // Pure black glass seamless bezel
+const lv_color_t COL_CARD_BG      = lv_color_hex(0x141215);  // Dark KNOMI card fill
+const lv_color_t COL_KNOMI_RED    = lv_color_hex(0xC02F30);  // Signature BTT KNOMI crimson
+const lv_color_t COL_KNOMI_RED_DK = lv_color_hex(0x330D0E);  // Dark crimson track
+const lv_color_t COL_KNOMI_GOLD   = lv_color_hex(0xFFD164);  // Signature KNOMI warm gold values
+const lv_color_t COL_WHITE        = lv_color_hex(0xF8FAFC);
+const lv_color_t COL_MUTED        = lv_color_hex(0x8A8F99);
+const lv_color_t COL_BED_BLUE     = lv_color_hex(0x38BDF8);
+const lv_color_t COL_COMPLETE     = lv_color_hex(0x22C55E);
+const lv_color_t COL_COMPLETE_DK  = lv_color_hex(0x0B2E19);
+const lv_color_t COL_AMBER        = lv_color_hex(0xF59E0B);
+const lv_color_t COL_AMBER_DK     = lv_color_hex(0x3B2306);
+const lv_color_t COL_ERROR        = lv_color_hex(0xEF4444);
+const lv_color_t COL_EXTRUDE      = lv_color_hex(0x4ADE80);
+const lv_color_t COL_RETRACT      = lv_color_hex(0xF472B6);
+const lv_color_t COL_EYE_GLOW     = lv_color_hex(0xFFFFFF);
+
+enum class AutoView : uint8_t {
+    Face = 0,
+    Heating,
+    Printing,
+};
+
+uint8_t g_page = 0;  // 0 = KNOMI Auto (Face/Heat/Print), 1 = Temp Cards, 2 = Pro Telemetry
+
+// Page containers (single active screen, toggle LV_OBJ_FLAG_HIDDEN for zero flicker & zero screen-load bugs)
+lv_obj_t *g_page0 = nullptr;
+lv_obj_t *g_page1 = nullptr;
+lv_obj_t *g_page2 = nullptr;
+
+// Shared bottom page indicator dots
+lv_obj_t *g_dots[UI_PAGE_COUNT] = {nullptr, nullptr, nullptr};
+
+// --- Page 0: KNOMI Smart Auto ---
+// Outer 360° iconic thick KNOMI crimson progress/mood arc
+lv_obj_t *g_p0_arc = nullptr;
+
+// Subview A: Animated KNOMI Eyes / Face (Standby, Idle, Paused, Complete, Error, No Link/Stale)
+lv_obj_t *g_face_group    = nullptr;
+lv_obj_t *g_eye_left      = nullptr;
+lv_obj_t *g_eye_right     = nullptr;
+lv_obj_t *g_lid_left      = nullptr;
+lv_obj_t *g_lid_right     = nullptr;
+lv_obj_t *g_face_status   = nullptr;
+lv_obj_t *g_face_temps    = nullptr;
+
+// Subview B: Iconic KNOMI Heating Gauge (matches ui_ScreenHeatingNozzle / Bed)
+lv_obj_t *g_heat_group    = nullptr;
+lv_obj_t *g_heat_actual   = nullptr;
+lv_obj_t *g_heat_title    = nullptr;
+lv_obj_t *g_heat_bar      = nullptr;
+lv_obj_t *g_heat_target   = nullptr;
+
+// Subview C: Iconic KNOMI Printing Screen (giant 48pt #FFD164 % + 3 motion bars + temps)
+lv_obj_t *g_print_group   = nullptr;
+lv_obj_t *g_print_pct     = nullptr;
+lv_obj_t *g_print_bar_spd = nullptr;
+lv_obj_t *g_print_bar_ext = nullptr;
+lv_obj_t *g_print_bar_acc = nullptr;
+lv_obj_t *g_print_bar_lbl = nullptr;
+lv_obj_t *g_print_temps   = nullptr;
+
+// --- Page 1: KNOMI Temp Cards (homage to ui_ScreenTemp) ---
+lv_obj_t *g_p1_arc       = nullptr;
+lv_obj_t *g_p1_badge     = nullptr;
+lv_obj_t *g_p1_noz_card  = nullptr;
+lv_obj_t *g_p1_noz_act   = nullptr;
+lv_obj_t *g_p1_noz_bar   = nullptr;
+lv_obj_t *g_p1_noz_tgt   = nullptr;
+lv_obj_t *g_p1_bed_card  = nullptr;
+lv_obj_t *g_p1_bed_act   = nullptr;
+lv_obj_t *g_p1_bed_bar   = nullptr;
+lv_obj_t *g_p1_bed_tgt   = nullptr;
+lv_obj_t *g_p1_footer    = nullptr;
+
+// --- Page 2: Pro Telemetry (Nozzle, Bed, Speed, Signed E-Speed, Accel, Filament) ---
+lv_obj_t *g_p2_arc       = nullptr;
+lv_obj_t *g_p2_badge_bg  = nullptr;
+lv_obj_t *g_p2_badge     = nullptr;
+lv_obj_t *g_p2_noz_val   = nullptr;
+lv_obj_t *g_p2_noz_tgt   = nullptr;
+lv_obj_t *g_p2_bed_val   = nullptr;
+lv_obj_t *g_p2_bed_tgt   = nullptr;
+lv_obj_t *g_p2_spd_val   = nullptr;
+lv_obj_t *g_p2_ext_val   = nullptr;
+lv_obj_t *g_p2_acc       = nullptr;
+lv_obj_t *g_p2_bottom    = nullptr;
+
+lv_obj_t *make_layer(lv_obj_t *parent) {
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_set_size(obj, 240, 240);
+    lv_obj_center(obj);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return obj;
+}
+
+lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, lv_align_t align, int16_t x, int16_t y, const char *text) {
+    lv_obj_t *lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(lbl, font, 0);
+    lv_obj_set_style_text_color(lbl, color, 0);
+    lv_label_set_text(lbl, text);
+    lv_obj_align(lbl, align, x, y);
+    return lbl;
+}
+
+lv_obj_t *make_vbar(lv_obj_t *parent, int16_t w, int16_t h, int16_t x, int16_t y, lv_color_t ind_col) {
+    lv_obj_t *bar = lv_bar_create(parent);
+    lv_obj_set_size(bar, w, h);
+    lv_obj_align(bar, LV_ALIGN_CENTER, x, y);
+    lv_bar_set_range(bar, 0, 100);
+    lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_radius(bar, w / 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar, w / 2, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(0x241B1C), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, ind_col, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    return bar;
+}
+
+void set_hidden(lv_obj_t *obj, bool hidden) {
+    if (!obj) return;
+    if (hidden) {
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void refresh_page_visibility() {
+    set_hidden(g_page0, g_page != 0);
+    set_hidden(g_page1, g_page != 1);
+    set_hidden(g_page2, g_page != 2);
+
+    for (uint8_t i = 0; i < UI_PAGE_COUNT; ++i) {
+        if (!g_dots[i]) continue;
+        lv_obj_set_style_bg_color(g_dots[i], (i == g_page) ? COL_KNOMI_RED : lv_color_hex(0x3A3A44), 0);
+        lv_obj_set_size(g_dots[i], (i == g_page) ? 10 : 5, 5);
+    }
+}
+
+const char *friendly_state_label(const TelemetryState &state, bool is_stale, uint32_t now_ms, char *buf, size_t buf_sz) {
+    if (!state.has_data) return "NO LINK";
+    if (is_stale) {
+        const uint32_t age_s = (now_ms - state.last_rx_ms) / 1000U;
+        snprintf(buf, buf_sz, "STALE %lus", static_cast<unsigned long>(age_s));
+        return buf;
+    }
+    if (strcmp(state.klipper_state, "shutdown") == 0) return "SHUTDOWN";
+    if (strcmp(state.klipper_state, "startup") == 0)  return "STARTUP";
+    if (strcmp(state.klipper_state, "error") == 0)    return "KLIP ERR";
+    if (strcmp(state.print_state, "printing") == 0)   return "PRINTING";
+    if (strcmp(state.print_state, "standby") == 0)    return "STANDBY";
+    if (strcmp(state.print_state, "paused") == 0)     return "PAUSED";
+    if (strcmp(state.print_state, "complete") == 0)   return "COMPLETE";
+    if (strcmp(state.print_state, "cancelled") == 0)  return "READY";
+    if (strcmp(state.print_state, "offline") == 0)    return "NO KLIPPER";
+    return state.print_state;
+}
+
+bool is_heating_nozzle(const TelemetryState &s) {
+    return s.nozzle_target >= 40.0f && (s.nozzle_target - s.nozzle_temp) > 4.0f;
+}
+
+bool is_heating_bed(const TelemetryState &s) {
+    return s.bed_target >= 35.0f && (s.bed_target - s.bed_temp) > 3.0f;
+}
+
+AutoView select_auto_view(const TelemetryState &state, bool is_stale) {
+    if (!state.has_data || is_stale) {
+        return AutoView::Face;
+    }
+    if (strcmp(state.klipper_state, "shutdown") == 0 ||
+        strcmp(state.klipper_state, "error") == 0 ||
+        strcmp(state.print_state, "offline") == 0) {
+        return AutoView::Face;
+    }
+    // During active heating (pre-print or heating while printing start_print)
+    if (is_heating_nozzle(state) || is_heating_bed(state)) {
+        // Once print is already past 1% progress, stay on the iconic Printing view
+        if (!(strcmp(state.print_state, "printing") == 0 && state.progress > 0.01f)) {
+            return AutoView::Heating;
+        }
+    }
+    if (strcmp(state.print_state, "printing") == 0) {
+        return AutoView::Printing;
+    }
+    return AutoView::Face;
+}
+
+void build_page0(lv_obj_t *scr) {
+    g_page0 = make_layer(scr);
+
+    // Iconic KNOMI 360° thick crimson arc (220x220, 18px wide, starting at 12 o'clock)
+    g_p0_arc = lv_arc_create(g_page0);
+    lv_obj_set_size(g_p0_arc, 224, 224);
+    lv_obj_center(g_p0_arc);
+    lv_arc_set_rotation(g_p0_arc, 270);
+    lv_arc_set_bg_angles(g_p0_arc, 0, 360);
+    lv_arc_set_range(g_p0_arc, 0, 1000);
+    lv_arc_set_value(g_p0_arc, 1000);
+    lv_obj_remove_style(g_p0_arc, nullptr, LV_PART_KNOB);
+    lv_obj_clear_flag(g_p0_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(g_p0_arc, 16, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(g_p0_arc, 16, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED_DK, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(g_p0_arc, true, LV_PART_INDICATOR);
+
+    // --- Subview A: Animated KNOMI Eyes ---
+    g_face_group = make_layer(g_page0);
+
+    auto make_eye = [](lv_obj_t *parent, int16_t x) -> lv_obj_t * {
+        lv_obj_t *e = lv_obj_create(parent);
+        lv_obj_set_size(e, 34, 52);
+        lv_obj_align(e, LV_ALIGN_CENTER, x, -12);
+        lv_obj_set_style_radius(e, 17, 0);
+        lv_obj_set_style_bg_color(e, COL_EYE_GLOW, 0);
+        lv_obj_set_style_bg_opa(e, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(e, 0, 0);
+        lv_obj_set_style_pad_all(e, 0, 0);
+        lv_obj_clear_flag(e, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        return e;
+    };
+    auto make_lid = [](lv_obj_t *parent, int16_t x) -> lv_obj_t * {
+        lv_obj_t *l = lv_obj_create(parent);
+        lv_obj_set_size(l, 40, 2);
+        lv_obj_align(l, LV_ALIGN_CENTER, x, -38);
+        lv_obj_set_style_radius(l, 0, 0);
+        lv_obj_set_style_bg_color(l, COL_BG, 0);
+        lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(l, 0, 0);
+        lv_obj_set_style_pad_all(l, 0, 0);
+        lv_obj_clear_flag(l, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        return l;
+    };
+
+    g_eye_left  = make_eye(g_face_group, -32);
+    g_eye_right = make_eye(g_face_group,  32);
+    g_lid_left  = make_lid(g_face_group, -32);
+    g_lid_right = make_lid(g_face_group,  32);
+
+    g_face_status = make_label(g_face_group, &lv_font_montserrat_16, COL_KNOMI_GOLD, LV_ALIGN_CENTER, 0, 38, "NO LINK");
+    g_face_temps  = make_label(g_face_group, &lv_font_montserrat_14, COL_MUTED,      LV_ALIGN_CENTER, 0, 60, "USB 115200");
+
+    // --- Subview B: Iconic KNOMI Heating Gauge ---
+    g_heat_group = make_layer(g_page0);
+    g_heat_actual = make_label(g_heat_group, &lv_font_montserrat_32, COL_KNOMI_GOLD, LV_ALIGN_TOP_MID,    0,  34, "0\xC2\xB0");
+    g_heat_title  = make_label(g_heat_group, &lv_font_montserrat_12, COL_MUTED,      LV_ALIGN_CENTER,     0, -24, "HEATING NOZZLE");
+
+    g_heat_bar = lv_bar_create(g_heat_group);
+    lv_obj_set_size(g_heat_bar, 134, 24);
+    lv_obj_align(g_heat_bar, LV_ALIGN_CENTER, 0, 8);
+    lv_bar_set_range(g_heat_bar, 0, 100);
+    lv_obj_set_style_radius(g_heat_bar, 12, LV_PART_MAIN);
+    lv_obj_set_style_radius(g_heat_bar, 12, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(g_heat_bar, COL_KNOMI_RED_DK, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(g_heat_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_heat_bar, COL_KNOMI_RED, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_grad_color(g_heat_bar, COL_KNOMI_GOLD, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_grad_dir(g_heat_bar, LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(g_heat_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+
+    g_heat_target = make_label(g_heat_group, &lv_font_montserrat_24, COL_WHITE, LV_ALIGN_BOTTOM_MID, 0, -40, "/ 220\xC2\xB0");
+
+    // --- Subview C: Iconic KNOMI Printing Screen ---
+    g_print_group = make_layer(g_page0);
+    g_print_pct = make_label(g_print_group, &lv_font_montserrat_48, COL_KNOMI_GOLD, LV_ALIGN_TOP_MID, 0, 44, "0%");
+
+    // Iconic KNOMI 3 vertical live bars (SPD / EXT / ACC)
+    g_print_bar_spd = make_vbar(g_print_group, 14, 42, -26, 20, COL_KNOMI_RED);
+    g_print_bar_ext = make_vbar(g_print_group, 14, 42,   0, 20, COL_EXTRUDE);
+    g_print_bar_acc = make_vbar(g_print_group, 14, 42,  26, 20, COL_KNOMI_GOLD);
+    g_print_bar_lbl = make_label(g_print_group, &lv_font_montserrat_12, COL_MUTED, LV_ALIGN_CENTER, 0, 50, "SPD   EXT   ACC");
+    g_print_temps   = make_label(g_print_group, &lv_font_montserrat_14, COL_WHITE, LV_ALIGN_BOTTOM_MID, 0, -34, "N 215\xC2\xB0  B 60\xC2\xB0");
+}
+
+void build_page1(lv_obj_t *scr) {
+    g_page1 = make_layer(scr);
+
+    g_p1_arc = lv_arc_create(g_page1);
+    lv_obj_set_size(g_p1_arc, 232, 232);
+    lv_obj_center(g_p1_arc);
+    lv_arc_set_rotation(g_p1_arc, 270);
+    lv_arc_set_bg_angles(g_p1_arc, 0, 360);
+    lv_arc_set_range(g_p1_arc, 0, 1000);
+    lv_arc_set_value(g_p1_arc, 0);
+    lv_obj_remove_style(g_p1_arc, nullptr, LV_PART_KNOB);
+    lv_obj_clear_flag(g_p1_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(g_p1_arc, 6, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(g_p1_arc, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(g_p1_arc, COL_KNOMI_RED_DK, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(g_p1_arc, COL_KNOMI_RED, LV_PART_INDICATOR);
+
+    g_p1_badge = make_label(g_page1, &lv_font_montserrat_14, COL_KNOMI_GOLD, LV_ALIGN_TOP_MID, 0, 24, "TEMPS");
+
+    auto make_temp_card = [](lv_obj_t *parent, int16_t x, const char *title, lv_color_t accent,
+                             lv_obj_t **out_act, lv_obj_t **out_bar, lv_obj_t **out_tgt) -> lv_obj_t * {
+        lv_obj_t *card = lv_obj_create(parent);
+        lv_obj_set_size(card, 86, 114);
+        lv_obj_align(card, LV_ALIGN_CENTER, x, 0);
+        lv_obj_set_style_radius(card, 16, 0);
+        lv_obj_set_style_bg_color(card, COL_CARD_BG, 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(card, accent, 0);
+        lv_obj_set_style_border_width(card, 2, 0);
+        lv_obj_set_style_pad_all(card, 0, 0);
+        lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+        make_label(card, &lv_font_montserrat_12, accent, LV_ALIGN_TOP_MID, 0, 8, title);
+        *out_act = make_label(card, &lv_font_montserrat_24, COL_KNOMI_GOLD, LV_ALIGN_TOP_MID, 0, 28, "--");
+
+        lv_obj_t *bar = lv_bar_create(card);
+        lv_obj_set_size(bar, 62, 8);
+        lv_obj_align(bar, LV_ALIGN_CENTER, 0, 14);
+        lv_bar_set_range(bar, 0, 100);
+        lv_obj_set_style_radius(bar, 4, LV_PART_MAIN);
+        lv_obj_set_style_radius(bar, 4, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(0x282428), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(bar, accent, LV_PART_INDICATOR);
+        *out_bar = bar;
+
+        *out_tgt = make_label(card, &lv_font_montserrat_14, COL_WHITE, LV_ALIGN_BOTTOM_MID, 0, -10, "OFF");
+        return card;
+    };
+
+    g_p1_noz_card = make_temp_card(g_page1, -48, "NOZZLE", COL_KNOMI_RED, &g_p1_noz_act, &g_p1_noz_bar, &g_p1_noz_tgt);
+    g_p1_bed_card = make_temp_card(g_page1,  48, "BED",    COL_BED_BLUE,  &g_p1_bed_act, &g_p1_bed_bar, &g_p1_bed_tgt);
+
+    g_p1_footer = make_label(g_page1, &lv_font_montserrat_14, COL_MUTED, LV_ALIGN_BOTTOM_MID, 0, -28, "STANDBY");
+}
+
+void build_page2(lv_obj_t *scr) {
+    g_page2 = make_layer(scr);
+
+    g_p2_arc = lv_arc_create(g_page2);
+    lv_obj_set_size(g_p2_arc, 232, 232);
+    lv_obj_center(g_p2_arc);
+    lv_arc_set_rotation(g_p2_arc, 135);
+    lv_arc_set_bg_angles(g_p2_arc, 0, 270);
+    lv_arc_set_range(g_p2_arc, 0, 1000);
+    lv_arc_set_value(g_p2_arc, 0);
+    lv_obj_remove_style(g_p2_arc, nullptr, LV_PART_KNOB);
+    lv_obj_clear_flag(g_p2_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(g_p2_arc, 8, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(g_p2_arc, 8, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(g_p2_arc, COL_KNOMI_RED_DK, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(g_p2_arc, COL_KNOMI_RED, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(g_p2_arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(g_p2_arc, true, LV_PART_INDICATOR);
+
+    g_p2_badge_bg = lv_obj_create(g_page2);
+    lv_obj_set_size(g_p2_badge_bg, 114, 22);
+    lv_obj_align(g_p2_badge_bg, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_set_style_radius(g_p2_badge_bg, 11, 0);
+    lv_obj_set_style_border_width(g_p2_badge_bg, 0, 0);
+    lv_obj_set_style_pad_all(g_p2_badge_bg, 0, 0);
+    lv_obj_set_style_bg_color(g_p2_badge_bg, COL_KNOMI_RED_DK, 0);
+    lv_obj_set_style_bg_opa(g_p2_badge_bg, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(g_p2_badge_bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    g_p2_badge = make_label(g_p2_badge_bg, &lv_font_montserrat_12, COL_KNOMI_GOLD, LV_ALIGN_CENTER, 0, 0, "NO LINK");
+
+    make_label(g_page2, &lv_font_montserrat_12, COL_KNOMI_RED, LV_ALIGN_TOP_MID, -46, 54, "NOZZLE");
+    g_p2_noz_val = make_label(g_page2, &lv_font_montserrat_24, COL_KNOMI_GOLD, LV_ALIGN_TOP_MID, -46, 68, "--");
+    g_p2_noz_tgt = make_label(g_page2, &lv_font_montserrat_12, COL_MUTED,      LV_ALIGN_TOP_MID, -46, 94, "OFF");
+
+    make_label(g_page2, &lv_font_montserrat_12, COL_BED_BLUE, LV_ALIGN_TOP_MID, 46, 54, "BED");
+    g_p2_bed_val = make_label(g_page2, &lv_font_montserrat_24, COL_KNOMI_GOLD, LV_ALIGN_TOP_MID, 46, 68, "--");
+    g_p2_bed_tgt = make_label(g_page2, &lv_font_montserrat_12, COL_MUTED,      LV_ALIGN_TOP_MID, 46, 94, "OFF");
+
+    lv_obj_t *div = lv_obj_create(g_page2);
+    lv_obj_set_size(div, 160, 1);
+    lv_obj_align(div, LV_ALIGN_TOP_MID, 0, 114);
+    lv_obj_set_style_bg_color(div, lv_color_hex(0x2E2426), 0);
+    lv_obj_set_style_bg_opa(div, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(div, 0, 0);
+
+    make_label(g_page2, &lv_font_montserrat_12, COL_MUTED, LV_ALIGN_TOP_MID, -48, 122, "SPEED");
+    g_p2_spd_val = make_label(g_page2, &lv_font_montserrat_20, COL_WHITE, LV_ALIGN_TOP_MID, -48, 138, "--");
+
+    make_label(g_page2, &lv_font_montserrat_12, COL_MUTED, LV_ALIGN_TOP_MID, 48, 122, "EXTRUDE");
+    g_p2_ext_val = make_label(g_page2, &lv_font_montserrat_20, COL_WHITE, LV_ALIGN_TOP_MID, 48, 138, "--");
+
+    g_p2_acc    = make_label(g_page2, &lv_font_montserrat_14, COL_MUTED, LV_ALIGN_TOP_MID, 0, 168, "ACC --");
+    g_p2_bottom = make_label(g_page2, &lv_font_montserrat_14, COL_KNOMI_GOLD, LV_ALIGN_BOTTOM_MID, 0, -24, "0.0%");
+}
+
+void update_page0(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
+    char buf[40];
+    const AutoView view = select_auto_view(state, is_stale);
+
+    set_hidden(g_face_group,  view != AutoView::Face);
+    set_hidden(g_heat_group,  view != AutoView::Heating);
+    set_hidden(g_print_group, view != AutoView::Printing);
+
+    if (view == AutoView::Printing) {
+        lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED_DK, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        const int32_t arc_val = static_cast<int32_t>(lroundf(state.progress * 1000.0f));
+        lv_arc_set_value(g_p0_arc, arc_val);
+
+        snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(lroundf(state.progress * 100.0f)));
+        lv_label_set_text(g_print_pct, buf);
+
+        // Normalize 3 vertical KNOMI bars
+        const int32_t spd_pct = static_cast<int32_t>(fminf(100.0f, (fabsf(state.live_velocity) / 300.0f) * 100.0f));
+        const int32_t ext_pct = static_cast<int32_t>(fminf(100.0f, (fabsf(state.live_extruder_vel) / 25.0f) * 100.0f));
+        const int32_t acc_pct = static_cast<int32_t>(fminf(100.0f, (state.max_accel / 20000.0f) * 100.0f));
+        lv_bar_set_value(g_print_bar_spd, spd_pct, LV_ANIM_OFF);
+        lv_bar_set_value(g_print_bar_ext, ext_pct, LV_ANIM_OFF);
+        lv_bar_set_value(g_print_bar_acc, acc_pct, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(
+            g_print_bar_ext,
+            (state.live_extruder_vel < -0.05f) ? COL_RETRACT : COL_EXTRUDE,
+            LV_PART_INDICATOR
+        );
+
+        snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+        lv_label_set_text(g_print_temps, buf);
+        return;
+    }
+
+    if (view == AutoView::Heating) {
+        const bool nozzle = is_heating_nozzle(state);
+        const float actual = nozzle ? state.nozzle_temp : state.bed_temp;
+        const float target = nozzle ? state.nozzle_target : state.bed_target;
+        const float ratio = (target > 1.0f) ? fmaxf(0.0f, fminf(1.0f, actual / target)) : 0.0f;
+
+        const lv_color_t heat_col = nozzle ? COL_KNOMI_RED : COL_BED_BLUE;
+        const lv_color_t heat_dk  = nozzle ? COL_KNOMI_RED_DK : lv_color_hex(0x0B2438);
+        lv_obj_set_style_arc_color(g_p0_arc, heat_dk, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, heat_col, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_arc_set_value(g_p0_arc, static_cast<int32_t>(lroundf(ratio * 1000.0f)));
+
+        lv_obj_set_style_bg_color(g_heat_bar, heat_dk, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(g_heat_bar, heat_col, LV_PART_INDICATOR);
+        lv_bar_set_value(g_heat_bar, static_cast<int32_t>(lroundf(ratio * 100.0f)), LV_ANIM_OFF);
+
+        snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", actual);
+        lv_label_set_text(g_heat_actual, buf);
+        lv_label_set_text(g_heat_title, nozzle ? "HEATING NOZZLE" : "HEATING BED");
+        snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", target);
+        lv_label_set_text(g_heat_target, buf);
+        return;
+    }
+
+    // --- Subview A: Animated KNOMI Eyes ---
+    const bool is_err = (!is_stale && state.has_data &&
+                         (strcmp(state.klipper_state, "shutdown") == 0 ||
+                          strcmp(state.klipper_state, "error") == 0 ||
+                          strcmp(state.print_state, "error") == 0 ||
+                          strcmp(state.print_state, "offline") == 0));
+    const bool is_done   = (!is_stale && state.has_data && strcmp(state.print_state, "complete") == 0);
+    const bool is_paused = (!is_stale && state.has_data && strcmp(state.print_state, "paused") == 0);
+
+    // Outer ambient ring color & gentle breathing pulse
+    const float pulse = 0.65f + 0.35f * sinf(static_cast<float>(now_ms) * 0.0024f);
+    const lv_opa_t ring_opa = static_cast<lv_opa_t>(lroundf(pulse * 255.0f));
+
+    if (is_stale || !state.has_data) {
+        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER_DK, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_50, LV_PART_INDICATOR);
+        lv_arc_set_value(g_p0_arc, 1000);
+    } else if (is_err) {
+        lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED_DK, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, COL_ERROR, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, ring_opa, LV_PART_INDICATOR);
+        lv_arc_set_value(g_p0_arc, 1000);
+    } else if (is_done) {
+        lv_obj_set_style_arc_color(g_p0_arc, COL_COMPLETE_DK, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, COL_COMPLETE, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_arc_set_value(g_p0_arc, 1000);
+    } else if (is_paused) {
+        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER_DK, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, ring_opa, LV_PART_INDICATOR);
+        lv_arc_set_value(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
+    } else {
+        lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED_DK, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, COL_KNOMI_RED, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(g_p0_arc, ring_opa, LV_PART_INDICATOR);
+        lv_arc_set_value(g_p0_arc, 1000);
+    }
+
+    // Expressive eye animation: smooth glance every 6 s + quick blink every 4.2 s
+    const uint32_t glance_phase = (now_ms / 1800U) % 5U;
+    int16_t gaze_x = 0;
+    int16_t gaze_y = -14;
+    if (!is_stale && !is_err && !is_paused) {
+        if (glance_phase == 1) gaze_x = -8;
+        else if (glance_phase == 3) gaze_x = 8;
+    }
+
+    const uint32_t blink_mod = now_ms % 4200U;
+    int16_t eye_h = 50;
+    int16_t eye_w = 32;
+    int16_t lid_h = 0;
+    lv_color_t eye_col = COL_EYE_GLOW;
+
+    if (is_stale || !state.has_data) {
+        eye_col = COL_AMBER;
+        eye_h = 18;  // Sleepy half-closed eyes when stale/no link
+        eye_w = 34;
+    } else if (is_err) {
+        eye_col = COL_ERROR;
+        eye_h = 22;
+        eye_w = 36;
+    } else if (is_paused) {
+        eye_col = COL_AMBER;
+        eye_h = 24;
+        lid_h = 10;
+    } else if (is_done) {
+        eye_col = COL_COMPLETE;
+        eye_h = 40;
+        // Happy bounce
+        gaze_y = static_cast<int16_t>(-16 + lroundf(3.0f * sinf(static_cast<float>(now_ms) * 0.006f)));
+    } else {
+        // Live standby blink
+        if (blink_mod > 4020U && blink_mod < 4160U) {
+            eye_h = 6;
+        }
+    }
+
+    lv_obj_set_size(g_eye_left,  eye_w, eye_h);
+    lv_obj_set_size(g_eye_right, eye_w, eye_h);
+    lv_obj_set_style_radius(g_eye_left,  eye_h / 2, 0);
+    lv_obj_set_style_radius(g_eye_right, eye_h / 2, 0);
+    lv_obj_set_style_bg_color(g_eye_left,  eye_col, 0);
+    lv_obj_set_style_bg_color(g_eye_right, eye_col, 0);
+    lv_obj_align(g_eye_left,  LV_ALIGN_CENTER, static_cast<int16_t>(-32 + gaze_x), gaze_y);
+    lv_obj_align(g_eye_right, LV_ALIGN_CENTER, static_cast<int16_t>( 32 + gaze_x), gaze_y);
+
+    set_hidden(g_lid_left,  lid_h == 0);
+    set_hidden(g_lid_right, lid_h == 0);
+    if (lid_h > 0) {
+        lv_obj_set_size(g_lid_left,  eye_w + 6, lid_h);
+        lv_obj_set_size(g_lid_right, eye_w + 6, lid_h);
+        lv_obj_align(g_lid_left,  LV_ALIGN_CENTER, static_cast<int16_t>(-32 + gaze_x), static_cast<int16_t>(gaze_y - eye_h / 2 + lid_h / 2));
+        lv_obj_align(g_lid_right, LV_ALIGN_CENTER, static_cast<int16_t>( 32 + gaze_x), static_cast<int16_t>(gaze_y - eye_h / 2 + lid_h / 2));
+    }
+
+    const char *lbl = friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf));
+    lv_label_set_text(g_face_status, lbl);
+    lv_obj_set_style_text_color(g_face_status, is_stale ? COL_AMBER : (is_err ? COL_ERROR : (is_done ? COL_COMPLETE : COL_KNOMI_GOLD)), 0);
+
+    if (!state.has_data) {
+        lv_label_set_text(g_face_temps, "USB 115200");
+    } else {
+        char tbuf[40];
+        snprintf(tbuf, sizeof(tbuf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+        lv_label_set_text(g_face_temps, tbuf);
+    }
+    lv_obj_set_style_text_opa(g_face_temps, is_stale ? LV_OPA_50 : LV_OPA_COVER, 0);
+}
+
+void update_page1(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
+    char buf[32];
+    const lv_opa_t opa = (is_stale || !state.has_data) ? LV_OPA_50 : LV_OPA_COVER;
+
+    lv_arc_set_value(g_p1_arc, state.has_data ? static_cast<int32_t>(lroundf(state.progress * 1000.0f)) : 0);
+    lv_obj_set_style_arc_color(g_p1_arc, is_stale ? COL_AMBER : COL_KNOMI_RED, LV_PART_INDICATOR);
+
+    lv_label_set_text(g_p1_badge, friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf)));
+    lv_obj_set_style_text_color(g_p1_badge, is_stale ? COL_AMBER : COL_KNOMI_GOLD, 0);
+
+    if (!state.has_data) {
+        lv_label_set_text(g_p1_noz_act, "--");
+        lv_label_set_text(g_p1_noz_tgt, "OFF");
+        lv_label_set_text(g_p1_bed_act, "--");
+        lv_label_set_text(g_p1_bed_tgt, "OFF");
+        lv_bar_set_value(g_p1_noz_bar, 0, LV_ANIM_OFF);
+        lv_bar_set_value(g_p1_bed_bar, 0, LV_ANIM_OFF);
+        lv_label_set_text(g_p1_footer, "USB WAIT");
+        return;
+    }
+
+    snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", state.nozzle_temp);
+    lv_label_set_text(g_p1_noz_act, buf);
+    lv_obj_set_style_text_opa(g_p1_noz_act, opa, 0);
+    if (state.nozzle_target > 0.5f) {
+        snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", state.nozzle_target);
+        const int32_t pct = static_cast<int32_t>(fminf(100.0f, (state.nozzle_temp / state.nozzle_target) * 100.0f));
+        lv_bar_set_value(g_p1_noz_bar, pct, LV_ANIM_OFF);
+    } else {
+        snprintf(buf, sizeof(buf), "OFF");
+        lv_bar_set_value(g_p1_noz_bar, static_cast<int32_t>(fminf(100.0f, (state.nozzle_temp / 260.0f) * 100.0f)), LV_ANIM_OFF);
+    }
+    lv_label_set_text(g_p1_noz_tgt, buf);
+
+    snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", state.bed_temp);
+    lv_label_set_text(g_p1_bed_act, buf);
+    lv_obj_set_style_text_opa(g_p1_bed_act, opa, 0);
+    if (state.bed_target > 0.5f) {
+        snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", state.bed_target);
+        const int32_t pct = static_cast<int32_t>(fminf(100.0f, (state.bed_temp / state.bed_target) * 100.0f));
+        lv_bar_set_value(g_p1_bed_bar, pct, LV_ANIM_OFF);
+    } else {
+        snprintf(buf, sizeof(buf), "OFF");
+        lv_bar_set_value(g_p1_bed_bar, static_cast<int32_t>(fminf(100.0f, (state.bed_temp / 110.0f) * 100.0f)), LV_ANIM_OFF);
+    }
+    lv_label_set_text(g_p1_bed_tgt, buf);
+
+    snprintf(buf, sizeof(buf), "%.0f%%   %.0f mm/s", state.progress * 100.0f, fabsf(state.live_velocity));
+    lv_label_set_text(g_p1_footer, buf);
+}
+
+void update_page2(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
+    char buf[32];
+    const lv_opa_t opa = (is_stale || !state.has_data) ? LV_OPA_50 : LV_OPA_COVER;
+
+    lv_label_set_text(g_p2_badge, friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf)));
+    lv_obj_set_style_bg_color(g_p2_badge_bg, is_stale ? COL_AMBER_DK : COL_KNOMI_RED_DK, 0);
+    lv_obj_set_style_text_color(g_p2_badge, is_stale ? COL_AMBER : COL_KNOMI_GOLD, 0);
+    lv_obj_set_style_arc_color(g_p2_arc, is_stale ? COL_AMBER : COL_KNOMI_RED, LV_PART_INDICATOR);
+
+    if (!state.has_data) {
+        lv_arc_set_value(g_p2_arc, 0);
+        lv_label_set_text(g_p2_bottom, "USB 115200");
+        return;
+    }
+
+    lv_arc_set_value(g_p2_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
+
+    snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", state.nozzle_temp);
+    lv_label_set_text(g_p2_noz_val, buf);
+    lv_obj_set_style_text_opa(g_p2_noz_val, opa, 0);
+    if (state.nozzle_target > 0.5f) snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", state.nozzle_target);
+    else snprintf(buf, sizeof(buf), "OFF");
+    lv_label_set_text(g_p2_noz_tgt, buf);
+
+    snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", state.bed_temp);
+    lv_label_set_text(g_p2_bed_val, buf);
+    lv_obj_set_style_text_opa(g_p2_bed_val, opa, 0);
+    if (state.bed_target > 0.5f) snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", state.bed_target);
+    else snprintf(buf, sizeof(buf), "OFF");
+    lv_label_set_text(g_p2_bed_tgt, buf);
+
+    snprintf(buf, sizeof(buf), "%.0f", fabsf(state.live_velocity));
+    lv_label_set_text(g_p2_spd_val, buf);
+    lv_obj_set_style_text_opa(g_p2_spd_val, opa, 0);
+
+    if (state.live_extruder_vel > 0.05f) {
+        snprintf(buf, sizeof(buf), "+%.1f", state.live_extruder_vel);
+        lv_obj_set_style_text_color(g_p2_ext_val, COL_EXTRUDE, 0);
+    } else if (state.live_extruder_vel < -0.05f) {
+        snprintf(buf, sizeof(buf), "%.1f", state.live_extruder_vel);
+        lv_obj_set_style_text_color(g_p2_ext_val, COL_RETRACT, 0);
+    } else {
+        snprintf(buf, sizeof(buf), "0.0");
+        lv_obj_set_style_text_color(g_p2_ext_val, COL_MUTED, 0);
+    }
+    lv_label_set_text(g_p2_ext_val, buf);
+    lv_obj_set_style_text_opa(g_p2_ext_val, opa, 0);
+
+    snprintf(buf, sizeof(buf), "ACC %.0f mm/s2", state.max_accel);
+    lv_label_set_text(g_p2_acc, buf);
+    lv_obj_set_style_text_opa(g_p2_acc, opa, 0);
+
+    if (is_stale) {
+        lv_label_set_text(g_p2_bottom, "NO SIGNAL");
+        lv_obj_set_style_text_color(g_p2_bottom, COL_AMBER, 0);
+    } else {
+        snprintf(buf, sizeof(buf), "%.1f%%   %.1fm", state.progress * 100.0f, state.filament_used / 1000.0f);
+        lv_label_set_text(g_p2_bottom, buf);
+        lv_obj_set_style_text_color(g_p2_bottom, COL_KNOMI_GOLD, 0);
+    }
+}
+
+}  // namespace
+
+void ui_init() {
+    lv_obj_t *scr = lv_scr_act();
+    lv_obj_set_style_bg_color(scr, COL_BG, 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    build_page0(scr);
+    build_page1(scr);
+    build_page2(scr);
+
+    // Subtle KNOMI page indicator dots at bottom edge
+    const int16_t dot_x[UI_PAGE_COUNT] = {-12, 0, 12};
+    for (uint8_t i = 0; i < UI_PAGE_COUNT; ++i) {
+        lv_obj_t *d = lv_obj_create(scr);
+        lv_obj_set_size(d, 5, 5);
+        lv_obj_align(d, LV_ALIGN_BOTTOM_MID, dot_x[i], -10);
+        lv_obj_set_style_radius(d, 3, 0);
+        lv_obj_set_style_border_width(d, 0, 0);
+        lv_obj_set_style_pad_all(d, 0, 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        g_dots[i] = d;
+    }
+
+    refresh_page_visibility();
+}
+
+void ui_set_page(uint8_t page) {
+    g_page = page % UI_PAGE_COUNT;
+    refresh_page_visibility();
+}
+
+void ui_next_page(int8_t delta) {
+    int next = static_cast<int>(g_page) + static_cast<int>(delta);
+    while (next < 0) next += UI_PAGE_COUNT;
+    g_page = static_cast<uint8_t>(next % UI_PAGE_COUNT);
+    refresh_page_visibility();
+}
+
+uint8_t ui_get_page() {
+    return g_page;
+}
+
+void ui_update(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
+    if (g_page == 0) {
+        update_page0(state, now_ms, is_stale);
+    } else if (g_page == 1) {
+        update_page1(state, now_ms, is_stale);
+    } else {
+        update_page2(state, now_ms, is_stale);
+    }
+}

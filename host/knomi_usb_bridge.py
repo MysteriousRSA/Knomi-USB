@@ -1,0 +1,706 @@
+#!/usr/bin/env python3
+"""Standalone Klipper Unix-socket -> KNOMI V2 USB serial telemetry bridge.
+
+Design goals:
+- Strictly read-only Klipper UDS client (info, objects/list, objects/subscribe).
+- Zero Moonraker and zero Wi-Fi dependency.
+- Pure Python 3 standard library on Linux (no pip/pyserial required on Buildroot/K1 Max).
+- Non-resetting CH340K serial open (DTR=False, RTS=False, -hupcl).
+- Independent reconnect loops for Klipper UDS and USB serial so unplugging or
+  rebooting the display never interrupts an active Klipper print.
+"""
+
+from __future__ import annotations
+
+import argparse
+import errno
+import glob
+import json
+import logging
+import os
+import pathlib
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+from typing import Any, Optional
+
+try:
+    import fcntl
+    import termios
+
+    HAS_TERMIOS = True
+except ImportError:
+    HAS_TERMIOS = False
+
+try:
+    import serial as pyserial  # type: ignore
+
+    HAS_PYSERIAL = True
+except ImportError:
+    pyserial = None
+    HAS_PYSERIAL = False
+
+
+LOG = logging.getLogger("knomi_usb_bridge")
+
+# Desired read-only Klipper status objects & fields.
+# Only objects actually reported by `objects/list` are subscribed.
+SUBSCRIPTION_SPEC: dict[str, list[str]] = {
+    "extruder": ["temperature", "target"],
+    "heater_bed": ["temperature", "target"],
+    "print_stats": ["state", "filament_used", "print_duration"],
+    "display_status": ["progress"],
+    "virtual_sdcard": ["progress", "is_active"],
+    "motion_report": ["live_velocity", "live_extruder_velocity"],
+    "toolhead": ["max_accel"],
+    "webhooks": ["state"],
+    "idle_timeout": ["state"],
+}
+
+DEFAULT_SOCKET_CANDIDATES = (
+    "/tmp/klippy_uds",
+    "/usr/data/printer_data/comms/klippy.sock",
+    "/run/klipper/api",
+)
+
+# Linux tty modem control bits (standard asm-generic/termios.h values)
+TIOCMBIC = 0x5417
+TIOCM_DTR = 0x002
+TIOCM_RTS = 0x004
+
+
+def crc16_ccitt(data: bytes) -> int:
+    """CRC-16/CCITT-FALSE (poly=0x1021, init=0xFFFF, xorout=0x0000)."""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def encode_frame(payload: dict[str, Any]) -> bytes:
+    """Encode a compact `@K1,<json>*<CRC16>\n` frame."""
+    body = "@K1," + json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    raw = body.encode("ascii")
+    crc = crc16_ccitt(raw)
+    return f"{body}*{crc:04X}\n".encode("ascii")
+
+
+def discover_klipper_socket() -> Optional[str]:
+    """Find an existing Klipper Unix domain socket path."""
+    candidates: list[str] = list(DEFAULT_SOCKET_CANDIDATES)
+    candidates.extend(sorted(glob.glob("/home/*/printer_data/comms/klippy.sock")))
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def discover_linux_serial_by_vid_pid(vid_pid: str) -> Optional[str]:
+    """Find a Linux `/dev/ttyUSB*` or `/dev/ttyACM*` matching `VVVV:PPPP` via sysfs."""
+    parts = vid_pid.lower().split(":")
+    if len(parts) != 2:
+        return None
+    want_vid, want_pid = parts[0].zfill(4), parts[1].zfill(4)
+
+    for tty_sys in sorted(glob.glob("/sys/class/tty/ttyUSB*") + glob.glob("/sys/class/tty/ttyACM*")):
+        tty_name = os.path.basename(tty_sys)
+        dev_path = pathlib.Path(tty_sys, "device").resolve()
+        # Walk up USB parent directories looking for idVendor/idProduct
+        for parent in [dev_path] + list(dev_path.parents):
+            vid_file = parent / "idVendor"
+            pid_file = parent / "idProduct"
+            if vid_file.is_file() and pid_file.is_file():
+                try:
+                    vid = vid_file.read_text(encoding="ascii").strip().lower().zfill(4)
+                    pid = pid_file.read_text(encoding="ascii").strip().lower().zfill(4)
+                except OSError:
+                    break
+                if vid == want_vid and pid == want_pid:
+                    dev_node = f"/dev/{tty_name}"
+                    if os.path.exists(dev_node):
+                        return dev_node
+                break
+    return None
+
+
+def _clamp_zero(val: Any, eps: float = 0.05) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if abs(f) < eps:
+        return 0.0
+    return f
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def build_telemetry_payload(
+    status: dict[str, dict[str, Any]],
+    seq: int,
+    uds_connected: bool,
+    backlight: Optional[int] = None,
+) -> dict[str, Any]:
+    """Map cached Klipper status objects into a compact v1 wire payload."""
+    extruder = status.get("extruder", {})
+    bed = status.get("heater_bed", {})
+    print_stats = status.get("print_stats", {})
+    display_status = status.get("display_status", {})
+    vsd = status.get("virtual_sdcard", {})
+    motion = status.get("motion_report", {})
+    toolhead = status.get("toolhead", {})
+    webhooks = status.get("webhooks", {})
+    idle_timeout = status.get("idle_timeout", {})
+
+    if uds_connected:
+        st = str(print_stats.get("state") or "standby").lower()
+        ks = str(webhooks.get("state") or "ready").lower()
+    else:
+        st = "offline"
+        ks = "disconnected"
+
+    disp_prog = _safe_float(display_status.get("progress"), 0.0)
+    vsd_prog = _safe_float(vsd.get("progress"), 0.0)
+    progress = disp_prog if disp_prog > 0.0 else vsd_prog
+    progress = max(0.0, min(1.0, progress))
+
+    # Kalico/Klipper can retain tiny residual extruder velocity (<0.25 mm/s) while idle
+    idle_state = str(idle_timeout.get("state") or "").lower()
+    ev_eps = 0.25 if (st != "printing" and idle_state in ("idle", "ready")) else 0.05
+
+    payload: dict[str, Any] = {
+        "seq": seq,
+        "st": st[:15],
+        "ks": ks[:15],
+        "nt": round(_safe_float(extruder.get("temperature"), 0.0), 1),
+        "ntg": round(_safe_float(extruder.get("target"), 0.0), 1),
+        "bt": round(_safe_float(bed.get("temperature"), 0.0), 1),
+        "btg": round(_safe_float(bed.get("target"), 0.0), 1),
+        "pr": round(progress, 3),
+        "v": round(max(0.0, _clamp_zero(motion.get("live_velocity"), 0.05)), 1),
+        "ev": round(_clamp_zero(motion.get("live_extruder_velocity"), ev_eps), 1),
+        "a": round(_safe_float(toolhead.get("max_accel"), 0.0), 0),
+        "fu": round(_safe_float(print_stats.get("filament_used"), 0.0), 1),
+    }
+    if backlight is not None:
+        payload["bl"] = max(1, min(16, int(backlight)))
+    return payload
+
+
+def merge_klipper_status(cache: dict[str, dict[str, Any]], patch: dict[str, Any]) -> None:
+    """Merge an incremental Klipper `objects/subscribe` status patch into `cache`."""
+    if not isinstance(patch, dict):
+        return
+    for obj_name, fields in patch.items():
+        if isinstance(fields, dict):
+            dst = cache.setdefault(obj_name, {})
+            dst.update(fields)
+
+
+class KlipperUDSClient:
+    """Read-only non-blocking client for Klipper's 0x03-framed Unix domain socket."""
+
+    def __init__(self, socket_path: Optional[str]) -> None:
+        self.configured_path = socket_path
+        self.active_path: Optional[str] = None
+        self.sock: Optional[socket.socket] = None
+        self.rx_buf = bytearray()
+        self.status: dict[str, dict[str, Any]] = {}
+        self.connected = False
+        self.subscribed = False
+        self._req_id = 0
+        self._pending: dict[int, str] = {}
+        self._next_retry_at = 0.0
+        self._backoff = 0.5
+
+    def close(self) -> None:
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = None
+        self.rx_buf.clear()
+        self._pending.clear()
+        self.connected = False
+        self.subscribed = False
+
+    def _send_request(self, method: str, params: Optional[dict[str, Any]] = None) -> int:
+        assert self.sock is not None
+        self._req_id += 1
+        rid = self._req_id
+        msg: dict[str, Any] = {"id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        raw = json.dumps(msg, separators=(",", ":")).encode("utf-8") + b"\x03"
+        self.sock.sendall(raw)
+        self._pending[rid] = method
+        return rid
+
+    def ensure_connected(self, now: float) -> None:
+        if self.connected:
+            return
+        if now < self._next_retry_at:
+            return
+
+        path = self.configured_path or discover_klipper_socket()
+        if not path:
+            LOG.warning("No Klipper UDS socket found; retrying in %.1fs", self._backoff)
+            self._next_retry_at = now + self._backoff
+            self._backoff = min(5.0, self._backoff * 1.5)
+            return
+
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(3.0)
+            s.connect(path)
+            s.setblocking(False)
+            self.sock = s
+            self.active_path = path
+            self.connected = True
+            self.subscribed = False
+            self.rx_buf.clear()
+            self._pending.clear()
+            self._backoff = 0.5
+            LOG.info("Connected to Klipper UDS: %s", path)
+            self._send_request("info")
+            self._send_request("objects/list")
+        except OSError as exc:
+            LOG.warning("Failed to connect to Klipper UDS %s (%s); retrying in %.1fs", path, exc, self._backoff)
+            self.close()
+            self._next_retry_at = now + self._backoff
+            self._backoff = min(5.0, self._backoff * 1.5)
+
+    def poll(self, timeout: float = 0.0) -> bool:
+        """Read and process any pending Klipper UDS messages. Returns True if status changed."""
+        if not self.connected or self.sock is None:
+            return False
+
+        try:
+            rlist, _, _ = select.select([self.sock], [], [], timeout)
+        except (OSError, ValueError):
+            self._handle_disconnect("select error")
+            return False
+
+        if not rlist:
+            return False
+
+        changed = False
+        try:
+            while True:
+                try:
+                    chunk = self.sock.recv(8192)
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    self._handle_disconnect("EOF from Klipper UDS")
+                    return changed
+                self.rx_buf.extend(chunk)
+        except OSError as exc:
+            self._handle_disconnect(f"recv error: {exc}")
+            return changed
+
+        while b"\x03" in self.rx_buf:
+            idx = self.rx_buf.index(b"\x03")
+            raw = bytes(self.rx_buf[:idx])
+            del self.rx_buf[: idx + 1]
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                LOG.debug("Ignoring malformed UDS JSON: %s", exc)
+                continue
+            if self._handle_message(msg):
+                changed = True
+        return changed
+
+    def _handle_disconnect(self, reason: str) -> None:
+        LOG.warning("Klipper UDS disconnected (%s); will reconnect", reason)
+        self.close()
+        self._next_retry_at = time.monotonic() + self._backoff
+        self._backoff = min(5.0, self._backoff * 1.5)
+
+    def _handle_message(self, msg: dict[str, Any]) -> bool:
+        if "error" in msg:
+            LOG.warning("Klipper UDS error response: %s", msg["error"])
+            return False
+
+        if msg.get("method") == "notify_status_update":
+            params = msg.get("params", {})
+            if isinstance(params, dict) and "status" in params:
+                merge_klipper_status(self.status, params["status"])
+                return True
+            return False
+
+        rid = msg.get("id")
+        if rid in self._pending:
+            method = self._pending.pop(rid)
+            result = msg.get("result", {})
+            if method == "info" and isinstance(result, dict):
+                if "state" in result:
+                    merge_klipper_status(self.status, {"webhooks": {"state": result["state"]}})
+                LOG.info(
+                    "Klipper info: app=%s state=%s version=%s",
+                    result.get("app", "Klipper"),
+                    result.get("state", "unknown"),
+                    result.get("software_version", "?"),
+                )
+                return True
+
+            if method == "objects/list" and isinstance(result, dict):
+                available = set(result.get("objects", []))
+                sub_objects = {k: v for k, v in SUBSCRIPTION_SPEC.items() if k in available}
+                LOG.info("Subscribing to %d Klipper objects: %s", len(sub_objects), sorted(sub_objects))
+                try:
+                    self._send_request(
+                        "objects/subscribe",
+                        {
+                            "objects": sub_objects,
+                            "response_template": {"method": "notify_status_update"},
+                        },
+                    )
+                except OSError as exc:
+                    self._handle_disconnect(f"subscribe send error: {exc}")
+                return False
+
+            if method == "objects/subscribe" and isinstance(result, dict):
+                if "status" in result:
+                    merge_klipper_status(self.status, result["status"])
+                    self.subscribed = True
+                    return True
+        return False
+
+
+class NonResettingSerial:
+    """Non-resetting serial link (pure stdlib termios on Linux, pyserial fallback on Windows)."""
+
+    def __init__(self, port: Optional[str], vid_pid: Optional[str], baud: int) -> None:
+        self.configured_port = port
+        self.vid_pid = vid_pid
+        self.baud = baud
+        self.active_port: Optional[str] = None
+        self._fd: Optional[int] = None
+        self._pyser: Any = None
+        self._rx_buf = bytearray()
+        self._next_retry_at = 0.0
+        self._backoff = 0.5
+
+    @property
+    def is_open(self) -> bool:
+        return self._fd is not None or self._pyser is not None
+
+    def close(self) -> None:
+        if self._fd is not None:
+            try:
+                # Re-ensure HUPCL is cleared before closing so DTR/RTS stay de-asserted
+                if HAS_TERMIOS:
+                    attrs = termios.tcgetattr(self._fd)
+                    attrs[2] &= ~termios.HUPCL
+                    termios.tcsetattr(self._fd, termios.TCSANOW, attrs)
+            except OSError:
+                pass
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+
+        if self._pyser is not None:
+            try:
+                self._pyser.dtr = False
+                self._pyser.rts = False
+                self._pyser.close()
+            except Exception:
+                pass
+            self._pyser = None
+
+        self._rx_buf.clear()
+
+    def _resolve_port(self) -> Optional[str]:
+        if self.configured_port:
+            if os.name == "posix" and not os.path.exists(self.configured_port):
+                return None
+            return self.configured_port
+        if self.vid_pid and os.name == "posix":
+            return discover_linux_serial_by_vid_pid(self.vid_pid)
+        return None
+
+    def _open_posix(self, port: str) -> None:
+        assert HAS_TERMIOS
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            attrs = termios.tcgetattr(fd)
+            # Raw 8N1, local, no flow control, NO hangup-on-close (-hupcl)
+            attrs[0] = 0  # iflag
+            attrs[1] = 0  # oflag
+            attrs[2] = (attrs[2] & ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.HUPCL)) | (
+                termios.CS8 | termios.CREAD | termios.CLOCAL
+            )
+            if hasattr(termios, "CRTSCTS"):
+                attrs[2] &= ~termios.CRTSCTS
+            attrs[3] = 0  # lflag
+            attrs[6][termios.VMIN] = 0
+            attrs[6][termios.VTIME] = 0
+
+            baud_const = getattr(termios, f"B{self.baud}", None)
+            if baud_const is None:
+                raise ValueError(f"Unsupported POSIX baud rate: {self.baud}")
+            attrs[4] = baud_const
+            attrs[5] = baud_const
+
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            # De-assert DTR and RTS immediately
+            try:
+                fcntl.ioctl(fd, TIOCMBIC, struct.pack("I", TIOCM_DTR | TIOCM_RTS))
+            except OSError as exc:
+                LOG.debug("TIOCMBIC not supported on %s: %s", port, exc)
+            self._fd = fd
+        except Exception:
+            os.close(fd)
+            raise
+
+    def _open_pyserial(self, port: str) -> None:
+        if not HAS_PYSERIAL:
+            raise RuntimeError("pyserial is required on non-POSIX systems")
+        ser = pyserial.Serial()
+        ser.port = port
+        ser.baudrate = self.baud
+        ser.timeout = 0
+        ser.write_timeout = 0.5
+        ser.dtr = False
+        ser.rts = False
+        ser.open()
+        ser.dtr = False
+        ser.rts = False
+        self._pyser = ser
+
+    def ensure_open(self, now: float) -> bool:
+        if self.is_open:
+            return True
+        if now < self._next_retry_at:
+            return False
+
+        port = self._resolve_port()
+        if not port:
+            LOG.debug("Waiting for KNOMI serial port (%s / %s)...", self.configured_port, self.vid_pid)
+            self._next_retry_at = now + self._backoff
+            self._backoff = min(5.0, self._backoff * 1.5)
+            return False
+
+        try:
+            if HAS_TERMIOS and os.name == "posix":
+                self._open_posix(port)
+            else:
+                self._open_pyserial(port)
+            self.active_port = port
+            self._backoff = 0.5
+            LOG.info("Opened KNOMI serial port %s @ %d baud (non-resetting)", port, self.baud)
+            return True
+        except Exception as exc:
+            LOG.warning("Failed to open serial port %s (%s); retrying in %.1fs", port, exc, self._backoff)
+            self.close()
+            self._next_retry_at = now + self._backoff
+            self._backoff = min(5.0, self._backoff * 1.5)
+            return False
+
+    def write_frame(self, frame: bytes) -> bool:
+        if not self.is_open:
+            return False
+        try:
+            if self._fd is not None:
+                view = memoryview(frame)
+                written = 0
+                deadline = time.monotonic() + 0.2
+                while written < len(view):
+                    try:
+                        n = os.write(self._fd, view[written:])
+                        if n <= 0:
+                            raise OSError("short write on serial fd")
+                        written += n
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise OSError("serial write timed out")
+                        time.sleep(0.005)
+                return True
+            if self._pyser is not None:
+                self._pyser.write(frame)
+                self._pyser.flush()
+                return True
+        except Exception as exc:
+            LOG.warning("Serial write failed on %s (%s); closing for reconnect", self.active_port, exc)
+            self.close()
+            self._next_retry_at = time.monotonic() + self._backoff
+            self._backoff = min(5.0, self._backoff * 1.5)
+            return False
+        return False
+
+    def read_lines(self) -> list[str]:
+        if not self.is_open:
+            return []
+        lines: list[str] = []
+        try:
+            if self._fd is not None:
+                while True:
+                    try:
+                        chunk = os.read(self._fd, 512)
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            break
+                        raise
+                    if not chunk:
+                        break
+                    self._rx_buf.extend(chunk)
+            elif self._pyser is not None:
+                waiting = self._pyser.in_waiting
+                if waiting:
+                    self._rx_buf.extend(self._pyser.read(waiting))
+        except Exception as exc:
+            LOG.warning("Serial read error on %s (%s); closing for reconnect", self.active_port, exc)
+            self.close()
+            return lines
+
+        while b"\n" in self._rx_buf:
+            idx = self._rx_buf.index(b"\n")
+            raw = bytes(self._rx_buf[:idx]).rstrip(b"\r")
+            del self._rx_buf[: idx + 1]
+            if raw:
+                lines.append(raw.decode("utf-8", errors="replace"))
+        return lines
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Read-only Klipper UDS -> KNOMI V2 USB serial telemetry bridge"
+    )
+    parser.add_argument("--socket", default=None, help="Path to Klipper Unix socket (auto-detected if omitted)")
+    parser.add_argument("--serial-port", default=None, help="Serial device path (e.g. /dev/serial/by-path/... or COM7)")
+    parser.add_argument(
+        "--serial-vid-pid",
+        default="1a86:7522",
+        help="Auto-discover Linux serial device matching VID:PID when --serial-port is omitted (default: 1a86:7522)",
+    )
+    parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate (default: 115200)")
+    parser.add_argument("--hz", type=float, default=4.0, help="Telemetry frame rate in Hz (default: 4.0)")
+    parser.add_argument("--backlight", type=int, default=None, help="Optional AW9364 backlight override (1..16)")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Read Klipper UDS and print telemetry to stdout without opening any serial port",
+    )
+    parser.add_argument(
+        "--emit-frames",
+        action="store_true",
+        help="With --dry-run, print exact @K1,...*XXXX wire frames to stdout (flush per line)",
+    )
+    parser.add_argument("--max-frames", type=int, default=0, help="Stop after N frames (0 = run forever)")
+    parser.add_argument("--duration", type=float, default=0.0, help="Stop after S seconds (0 = run forever)")
+    parser.add_argument("--verbose", action="store_true", help="Enable debug logging (including @K1R heartbeats)")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        stream=sys.stderr,
+    )
+
+    stop_requested = False
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        LOG.info("Received signal %d; shutting down cleanly...", signum)
+        stop_requested = True
+
+    signal.signal(signal.SIGINT, _on_signal)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _on_signal)
+
+    uds = KlipperUDSClient(args.socket)
+    ser = None if args.dry_run else NonResettingSerial(args.serial_port, args.serial_vid_pid, args.baud)
+
+    period = 1.0 / max(args.hz, 0.5)
+    start_t = time.monotonic()
+    next_tx = start_t
+    seq = 0
+
+    try:
+        while not stop_requested:
+            now = time.monotonic()
+            if args.duration > 0 and (now - start_t) >= args.duration:
+                break
+            if args.max_frames > 0 and seq >= args.max_frames:
+                break
+
+            uds.ensure_connected(now)
+            if ser is not None:
+                ser.ensure_open(now)
+
+            wait_s = max(0.0, min(0.05, next_tx - now))
+            if uds.connected:
+                uds.poll(timeout=wait_s)
+            else:
+                time.sleep(wait_s)
+
+            if ser is not None and ser.is_open:
+                for rx_line in ser.read_lines():
+                    if rx_line.startswith("@K1R,"):
+                        LOG.debug("KNOMI heartbeat: %s", rx_line)
+
+            now = time.monotonic()
+            if now >= next_tx:
+                # Wait briefly on initial connect so first frame carries real subscribed state
+                if uds.connected and not uds.subscribed and (now - start_t) < 1.0:
+                    next_tx = now + 0.05
+                    continue
+
+                seq += 1
+                payload = build_telemetry_payload(
+                    uds.status,
+                    seq=seq,
+                    uds_connected=uds.connected,
+                    backlight=args.backlight,
+                )
+                frame = encode_frame(payload)
+
+                if args.dry_run:
+                    if args.emit_frames:
+                        sys.stdout.write(frame.decode("ascii"))
+                    else:
+                        sys.stdout.write(
+                            f"seq={payload['seq']:04d} st={payload['st']:<9s} ks={payload['ks']:<12s} "
+                            f"noz={payload['nt']:5.1f}/{payload['ntg']:5.1f}C "
+                            f"bed={payload['bt']:5.1f}/{payload['btg']:5.1f}C "
+                            f"pr={payload['pr']*100:5.1f}% v={payload['v']:5.1f} "
+                            f"ev={payload['ev']:+5.1f} a={payload['a']:.0f}\n"
+                        )
+                    sys.stdout.flush()
+                elif ser is not None and ser.is_open:
+                    ser.write_frame(frame)
+
+                next_tx = now + period
+    finally:
+        uds.close()
+        if ser is not None:
+            ser.close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

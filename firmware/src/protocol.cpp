@@ -1,0 +1,195 @@
+#include "protocol.h"
+
+#include <ArduinoJson.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+char g_rx_buf[KNOMI_MAX_FRAME_LEN];
+size_t g_rx_len = 0;
+bool g_rx_overflow = false;
+
+bool parse_hex16(const char *s, uint16_t &out_val) {
+    if (!s || strlen(s) != 4) {
+        return false;
+    }
+    uint16_t val = 0;
+    for (int i = 0; i < 4; ++i) {
+        char c = s[i];
+        uint8_t nib = 0;
+        if (c >= '0' && c <= '9') {
+            nib = static_cast<uint8_t>(c - '0');
+        } else if (c >= 'A' && c <= 'F') {
+            nib = static_cast<uint8_t>(c - 'A' + 10);
+        } else if (c >= 'a' && c <= 'f') {
+            nib = static_cast<uint8_t>(c - 'a' + 10);
+        } else {
+            return false;
+        }
+        val = static_cast<uint16_t>((val << 4) | nib);
+    }
+    out_val = val;
+    return true;
+}
+
+void copy_str_field(const char *src, char *dst, size_t dst_size, const char *fallback) {
+    const char *use = (src && src[0] != '\0') ? src : fallback;
+    strncpy(dst, use, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+}
+
+bool process_line(char *line, size_t len, uint32_t now_ms, TelemetryState &state) {
+    // Strip trailing CR/whitespace
+    while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        line[--len] = '\0';
+    }
+    if (len == 0) {
+        return false;
+    }
+
+    // Re-sync if leading noise/bootloader bytes preceded "@K1,"
+    char *start = strstr(line, "@K1,");
+    if (!start) {
+        // Ignore non-protocol lines silently (e.g. bootloader or unrelated chatter)
+        return false;
+    }
+
+    char *star = strrchr(start, '*');
+    if (!star || star <= start + 4) {
+        state.bad_frames++;
+        return false;
+    }
+
+    uint16_t rx_crc = 0;
+    if (!parse_hex16(star + 1, rx_crc)) {
+        state.bad_frames++;
+        return false;
+    }
+
+    const size_t crc_len = static_cast<size_t>(star - start);
+    const uint16_t calc_crc = protocol_crc16_ccitt(reinterpret_cast<const uint8_t *>(start), crc_len);
+    if (calc_crc != rx_crc) {
+        state.bad_frames++;
+        return false;
+    }
+
+    *star = '\0';
+    const char *json_str = start + 4;  // right after "@K1,"
+
+    StaticJsonDocument<512> doc;
+    DeserializationError err = deserializeJson(doc, json_str);
+    if (err || !doc.is<JsonObject>()) {
+        state.bad_frames++;
+        return false;
+    }
+
+    state.seq = doc["seq"] | state.seq;
+    copy_str_field(doc["st"] | "", state.print_state, sizeof(state.print_state), "standby");
+    copy_str_field(doc["ks"] | "", state.klipper_state, sizeof(state.klipper_state), "ready");
+
+    state.nozzle_temp       = doc["nt"]  | state.nozzle_temp;
+    state.nozzle_target     = doc["ntg"] | 0.0f;
+    state.bed_temp          = doc["bt"]  | state.bed_temp;
+    state.bed_target        = doc["btg"] | 0.0f;
+    state.progress          = doc["pr"]  | 0.0f;
+    state.live_velocity     = doc["v"]   | 0.0f;
+    state.live_extruder_vel = doc["ev"]  | 0.0f;
+    state.max_accel         = doc["a"]   | 0.0f;
+    state.filament_used     = doc["fu"]  | state.filament_used;
+
+    if (state.progress < 0.0f) state.progress = 0.0f;
+    if (state.progress > 1.0f) state.progress = 1.0f;
+
+    if (doc.containsKey("bl")) {
+        int bl = doc["bl"].as<int>();
+        if (bl < 1) bl = 1;
+        if (bl > 16) bl = 16;
+        state.req_backlight = static_cast<int8_t>(bl);
+    } else {
+        state.req_backlight = -1;
+    }
+
+    state.has_data = true;
+    state.last_rx_ms = now_ms;
+    state.ok_frames++;
+    return true;
+}
+
+}  // namespace
+
+void protocol_init(TelemetryState &state) {
+    memset(&state, 0, sizeof(state));
+    strncpy(state.print_state, "offline", sizeof(state.print_state) - 1);
+    strncpy(state.klipper_state, "disconnected", sizeof(state.klipper_state) - 1);
+    state.req_backlight = -1;
+    g_rx_len = 0;
+    g_rx_overflow = false;
+}
+
+uint16_t protocol_crc16_ccitt(const uint8_t *data, size_t len) {
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<uint16_t>(data[i]) << 8;
+        for (int bit = 0; bit < 8; ++bit) {
+            if (crc & 0x8000) {
+                crc = static_cast<uint16_t>((crc << 1) ^ 0x1021);
+            } else {
+                crc = static_cast<uint16_t>(crc << 1);
+            }
+        }
+    }
+    return crc;
+}
+
+bool protocol_feed_byte(uint8_t byte, uint32_t now_ms, TelemetryState &state) {
+    if (byte == '\n') {
+        bool updated = false;
+        if (!g_rx_overflow && g_rx_len > 0) {
+            g_rx_buf[g_rx_len] = '\0';
+            updated = process_line(g_rx_buf, g_rx_len, now_ms, state);
+        } else if (g_rx_overflow) {
+            state.bad_frames++;
+        }
+        g_rx_len = 0;
+        g_rx_overflow = false;
+        return updated;
+    }
+
+    if (g_rx_overflow) {
+        return false;
+    }
+
+    if (g_rx_len + 1 >= KNOMI_MAX_FRAME_LEN) {
+        g_rx_overflow = true;
+        return false;
+    }
+
+    g_rx_buf[g_rx_len++] = static_cast<char>(byte);
+    return false;
+}
+
+size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, char *out, size_t out_size) {
+    char body[160];
+    int n = snprintf(
+        body,
+        sizeof(body),
+        "@K1R,{\"fw\":\"%s\",\"seq\":%lu,\"ok\":%lu,\"bad\":%lu,\"stale\":%u}",
+        KNOMI_FW_VERSION,
+        static_cast<unsigned long>(state.seq),
+        static_cast<unsigned long>(state.ok_frames),
+        static_cast<unsigned long>(state.bad_frames),
+        is_stale ? 1U : 0U
+    );
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) {
+        return 0;
+    }
+    uint16_t crc = protocol_crc16_ccitt(reinterpret_cast<const uint8_t *>(body), static_cast<size_t>(n));
+    int total = snprintf(out, out_size, "%s*%04X\n", body, crc);
+    if (total <= 0 || static_cast<size_t>(total) >= out_size) {
+        return 0;
+    }
+    return static_cast<size_t>(total);
+}

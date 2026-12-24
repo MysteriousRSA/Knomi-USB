@@ -29,12 +29,16 @@ Key design goals:
 ## Repository Layout
 
 - [`docs/feasibility-and-plan.md`](docs/feasibility-and-plan.md) — Verified hardware path, architecture comparison, K1 Max fork audit, stock recovery offsets/checksums, telemetry mapping, and phased implementation plan
-- [`firmware/`](firmware/README.md) — Planned custom ESP32-S3R8 wired telemetry firmware (PlatformIO / Arduino / LVGL)
-- [`host/`](host/README.md) — Planned standalone Linux host daemon (`klippy_uds` → USB serial)
+- [`docs/protocol.md`](docs/protocol.md) — Framed `@K1,<json>*<CRC16>\n` serial telemetry protocol and `STALE` / recovery semantics
+- [`firmware/`](firmware/README.md) — Custom ESP32-S3R8 wired telemetry firmware (PlatformIO / Arduino / LVGL 8.3.11 / `GC9A01` / `AW9364`)
+- [`host/`](host/README.md) — Standalone pure-stdlib Linux host daemon (`klippy_uds` → USB serial), bench sender, unit tests, and `systemd` / SysV service scripts
 
 ## Status
 
-**Phase 0 — Investigation & Planning Complete.** No flashing or live printer configuration changes have been performed yet. See [`docs/feasibility-and-plan.md`](docs/feasibility-and-plan.md) for exact bench checks before the first flash.
+- **Phase 0 & 1 — Complete:** Target KNOMI V2 verified on `CH340K` (`VID 0x1A86`, `PID 0x7522`, `ESP32-S3 rev v0.2`, 8 MB OPI PSRAM, 16 MB `GD25Q128E` flash); full 16 MB stock backup captured and verified byte-for-byte against upstream hashes.
+- **Phase 2 — Complete (`v0.2.0`):** Custom wired-telemetry firmware built (`DIO`, 16 MB), flashed, and bench-verified on real hardware with KNOMI-style black/crimson/gold UI (animated eyes, heating gauge, 360° crimson printing screen, temp cards, pro telemetry, `CST816S` touch paging, `> 1.5 s` `STALE` + auto-recovery, and non-resetting serial open/close).
+- **Phase 3 — Complete:** Standalone zero-dependency Linux host bridge (`host/knomi_usb_bridge.py`) tested live read-only against Klipper/Kalico UDS (`klippy.sock`) and end-to-end into the KNOMI V2 (`50/50` frames accepted, `bad: 0`, zero Moonraker dependency).
+- **Phase 4 — In Progress:** `knomi-usb.service` deployed and running on `kevin.local` (`--serial-vid-pid 1a86:7522`), ready for direct USB plug-in and unplug/replug & Moonraker-stopped acceptance tests.
 
 ## Upstream References
 

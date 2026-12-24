@@ -1,12 +1,37 @@
 # Host Bridge Service (`klippy_uds` → USB Serial)
 
-Planned standalone Linux service for Klipper hosts (including rooted Creality K1 Max running Buildroot/BusyBox on Ingenic X2000 MIPS).
+Standalone read-only Klipper UDS → KNOMI V2 USB serial telemetry daemon (`knomi_usb_bridge.py`).
 
-## Design Requirements
+## Highlights
 
-- Connects read-only to Klipper's local Unix domain socket (e.g. `/tmp/klippy_uds`) using `0x03`-delimited JSON (`info`, `objects/list`, `objects/subscribe`).
-- Opens the KNOMI V2 `CH340K` serial port with `DTR=False`, `RTS=False`, and hangup-on-close disabled (`-hupcl`) so opening/closing the port or restarting the daemon never resets the ESP32-S3 via `U16` (`EMH4T2R`).
-- Sends framed telemetry packets with sequence number and CRC at 4–10 Hz (`115200` baud).
-- Runs independent reconnect loops for both `/tmp/klippy_uds` and `/dev/serial/by-id/...` with backoff.
-- Works with Wi-Fi offline and Moonraker stopped.
-- Supports a `--dry-run` mode printing parsed telemetry to stdout without touching serial hardware.
+- **Pure Python 3 stdlib on Linux:** Zero third-party packages required (`termios`/`fcntl`/`socket`/`select`) — runs cleanly on Debian/Armbian (e.g. `kevin.local`) and Buildroot/BusyBox (Creality K1 Max).
+- **Strictly read-only Klipper UDS:** Only calls `info`, `objects/list`, and `objects/subscribe` (`0x03`-framed JSON). Never executes G-code or edits `printer.cfg`.
+- **Zero Moonraker / Wi-Fi dependency:** Keeps streaming even with Moonraker stopped and Wi-Fi disconnected.
+- **Non-resetting CH340K open:** Clears `HUPCL`, `DTR`, and `RTS` so opening, closing, or restarting the service never resets the ESP32-S3.
+- **Safe USB targeting:** Supports explicit `--serial-port /dev/serial/by-path/...` or exact Linux sysfs `--serial-vid-pid 1a86:7522` matching so another `1a86:7523` CH340 device on the same host is never touched.
+- **Independent reconnect loops:** Unplugging/replugging the KNOMI or restarting Klipper recovers automatically with backoff and zero impact on active prints.
+
+## Files
+
+- [`knomi_usb_bridge.py`](knomi_usb_bridge.py) — Standalone Linux/Windows bridge daemon
+- [`bench_sender.py`](bench_sender.py) — Synthetic telemetry generator for Windows/Linux firmware bench tests
+- [`test_bridge.py`](test_bridge.py) — Unit tests (CRC vector, incremental UDS merge, clamping, offline state)
+- [`services/knomi-usb.service`](services/knomi-usb.service) — `systemd` unit template (Armbian/Debian/Pi)
+- [`services/S99knomi_usb`](services/S99knomi_usb) — BusyBox/SysV init template (rooted Creality K1 Max)
+
+## Quick Usage
+
+```sh
+# Dry-run directly against a live Klipper Unix socket (read-only, no serial touched)
+python3 knomi_usb_bridge.py --socket /home/riccorbypro/printer_data/comms/klippy.sock --dry-run
+
+# Run live against KNOMI V2 matched by CH340K VID:PID (1a86:7522)
+python3 knomi_usb_bridge.py --socket /home/riccorbypro/printer_data/comms/klippy.sock --serial-vid-pid 1a86:7522 --hz 4
+```
+
+## Testing
+
+```powershell
+# Run unit tests locally
+.\.venv\Scripts\python.exe -m unittest discover -s host -v
+```

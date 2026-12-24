@@ -1,13 +1,29 @@
 # Firmware (KNOMI V2 Wired Telemetry)
 
-Planned custom **ESP32-S3R8** firmware (PlatformIO, `espressif32@6.4.0`, Arduino framework, `lvgl v8.3.7`, `TFT_eSPI v2.5.0`) adapted from `bigtreetech/KNOMI` (`firmware` branch @ `0c0cda214377b94b90efed274ba51b04d25c6e89`).
+Custom **ESP32-S3R8** wired-USB telemetry firmware (PlatformIO, `espressif32@6.4.0`, Arduino framework, `lvgl@8.3.11`, `TFT_eSPI@2.5.0`, `ArduinoJson@^6.21.5`) — zero Wi-Fi, zero Moonraker, zero OTA webserver.
 
 ## Key Hardware Notes
 
 - **MCU / Flash / PSRAM:** `ESP32-S3R8` (8 MB octal PSRAM, `qio_opi`) + external `GD25Q128E` (16 MB SPI flash, `DIO` image headers)
-- **USB-UART Bridge:** `CH340K` on `UART0` (`U0TXD`/`U0RXD`), shared with ROM bootloader at 115200 baud
-- **Display:** `GC9A01` 240×240 round SPI (`MOSI=14`, `SCLK=18`, `CS=20`, `DC=19`, `RST=21`, `MISO=13` unused)
-- **Backlight:** `AW9364` single-wire 16-step pulse dimmer on `GPIO12` (not standard PWM)
-- **Touch / IMU:** `CST816S` (`IRQ=17`, `RST=16`) and `LIS2DW12` (`0x19`) on `I2C0` (`SCL=1`, `SDA=2`)
+- **USB-UART Bridge:** `CH340K` (`VID 0x1A86`, `PID 0x7522` / `0x7523`) on `UART0` (`115200` baud)
+- **Display:** `GC9A01` 240×240 round SPI (`MOSI=14`, `SCLK=18`, `CS=20`, `DC=19`, `RST=21`, `MISO=13` unused, `invertDisplay(1)`)
+- **Backlight:** `AW9364` single-wire 16-step pulse dimmer on `GPIO12` (critical-section protected; not standard PWM)
+- **Touch:** `CST816S` capacitive touch on `I2C0` (`SCL=1`, `SDA=2`, `IRQ=17`, `RST=16`) — tap or swipe left/right to switch between **KNOMI Auto** (animated eyes / heating gauge / 360° crimson printing screen), **KNOMI Temp Cards**, and **Pro Telemetry**
+- **Wire protocol:** Framed `@K1,<json>*<CRC16>\n` input + 1 Hz `@K1R,<json>*<CRC16>\n` status heartbeat; enters dimmed **`STALE`** mode after `> 1.5 s` without a CRC-valid frame. See [`../docs/protocol.md`](../docs/protocol.md).
 
-Always back up the full 16 MB flash (`0x0` size `0x1000000`) before flashing. See [`../docs/feasibility-and-plan.md`](../docs/feasibility-and-plan.md) for verified offsets, checksums, and the required LVGL v8.3.7 patch.
+## Build & Flash (Windows PowerShell)
+
+From `D:\Codex\Knomi-USB`:
+
+```powershell
+# Build firmware
+.\.venv\Scripts\pio.exe run -d firmware
+
+# Flash to KNOMI V2 (replace COM7 with your CH340K port)
+.\.venv\Scripts\pio.exe run -d firmware -t upload --upload-port COM7
+
+# Run Windows bench test (streams 4 Hz telemetry + 3 s STALE gap check)
+.\.venv\Scripts\python.exe host\bench_sender.py --port COM7
+```
+
+Always keep a verified full 16 MB stock backup (`backups/knomi2_stock_full_16MB.bin`) before flashing. See [`../docs/feasibility-and-plan.md`](../docs/feasibility-and-plan.md) for 1-command stock restore instructions.

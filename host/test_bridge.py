@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Unit tests for host/knomi_usb_bridge.py (pure stdlib unittest)."""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from knomi_usb_bridge import (
+    build_telemetry_payload,
+    crc16_ccitt,
+    encode_frame,
+    merge_klipper_status,
+)
+
+
+class BridgeTests(unittest.TestCase):
+    def test_crc16_matches_verified_firmware_vector(self) -> None:
+        # Exact frame accepted by KNOMI V2 hardware during COM7 bench verification
+        payload = {
+            "seq": 1,
+            "st": "printing",
+            "ks": "ready",
+            "nt": 218.5,
+            "ntg": 220.0,
+            "bt": 60.2,
+            "btg": 60.0,
+            "pr": 0.0,
+            "v": 180.0,
+            "ev": 10.5,
+            "a": 12000,
+            "fu": 1250.0,
+        }
+        frame = encode_frame(payload).decode("ascii").strip()
+        self.assertTrue(frame.startswith("@K1,{"))
+        self.assertTrue(frame.endswith("*0DDF"), f"Unexpected CRC in {frame}")
+
+    def test_crc16_ccitt_standard_check_value(self) -> None:
+        # Standard CRC-16/CCITT-FALSE check value for ASCII "123456789" is 0x29B1
+        self.assertEqual(crc16_ccitt(b"123456789"), 0x29B1)
+
+    def test_incremental_merge_and_float_dust_clamping(self) -> None:
+        cache: dict = {}
+        merge_klipper_status(
+            cache,
+            {
+                "extruder": {"temperature": 30.51, "target": 0.0},
+                "heater_bed": {"temperature": 32.25, "target": 0.0},
+                "print_stats": {"state": "cancelled", "filament_used": 12154.45},
+                "display_status": {"progress": 0.0},
+                "virtual_sdcard": {"progress": 0.42},
+                "motion_report": {"live_velocity": 2.84217e-14, "live_extruder_velocity": -0.01},
+                "toolhead": {"max_accel": 2000.0},
+                "webhooks": {"state": "ready"},
+            },
+        )
+        # Incremental update modifies only nozzle temp and extruder velocity
+        merge_klipper_status(
+            cache,
+            {
+                "extruder": {"temperature": 215.14, "target": 220.0},
+                "motion_report": {"live_extruder_velocity": -35.02},
+            },
+        )
+
+        p = build_telemetry_payload(cache, seq=7, uds_connected=True)
+        self.assertEqual(p["seq"], 7)
+        self.assertEqual(p["st"], "cancelled")
+        self.assertEqual(p["ks"], "ready")
+        self.assertEqual(p["nt"], 215.1)
+        self.assertEqual(p["ntg"], 220.0)
+        self.assertEqual(p["bt"], 32.2)
+        self.assertEqual(p["pr"], 0.42)  # Fell back to virtual_sdcard.progress
+        self.assertEqual(p["v"], 0.0)    # 2.84e-14 clamped to 0.0
+        self.assertEqual(p["ev"], -35.0)
+        self.assertEqual(p["a"], 2000.0)
+
+    def test_display_status_progress_takes_precedence(self) -> None:
+        cache = {
+            "display_status": {"progress": 0.67},
+            "virtual_sdcard": {"progress": 0.42},
+        }
+        p = build_telemetry_payload(cache, seq=2, uds_connected=True)
+        self.assertEqual(p["pr"], 0.67)
+
+    def test_idle_extruder_residual_is_clamped(self) -> None:
+        cache = {
+            "print_stats": {"state": "cancelled"},
+            "idle_timeout": {"state": "Ready"},
+            "motion_report": {"live_velocity": 0.0, "live_extruder_velocity": 0.174},
+            "webhooks": {"state": "ready"},
+        }
+        p = build_telemetry_payload(cache, seq=4, uds_connected=True)
+        self.assertEqual(p["ev"], 0.0)
+
+    def test_offline_state_when_uds_disconnected(self) -> None:
+        cache = {
+            "print_stats": {"state": "printing"},
+            "webhooks": {"state": "ready"},
+        }
+        p = build_telemetry_payload(cache, seq=3, uds_connected=False)
+        self.assertEqual(p["st"], "offline")
+        self.assertEqual(p["ks"], "disconnected")
+        # Round-trip JSON check
+        encoded = encode_frame(p).decode("ascii").strip()
+        body, crc_hex = encoded.rsplit("*", 1)
+        self.assertEqual(int(crc_hex, 16), crc16_ccitt(body.encode("ascii")))
+        decoded = json.loads(body[4:])
+        self.assertEqual(decoded["st"], "offline")
+
+
+if __name__ == "__main__":
+    unittest.main()

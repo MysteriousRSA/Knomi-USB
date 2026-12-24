@@ -1,0 +1,54 @@
+#!/bin/sh
+# SysV / BusyBox init script for rooted Creality K1 Max (/etc/init.d/S99knomi_usb)
+# Place knomi_usb_bridge.py under /usr/data/knomi-usb/
+
+DAEMON="/usr/bin/python3"
+SCRIPT="/usr/data/knomi-usb/knomi_usb_bridge.py"
+SOCKET="/tmp/klippy_uds"
+VIDPID="1a86:7522"
+PIDFILE="/var/run/knomi_usb_bridge.pid"
+LOGFILE="/tmp/knomi_usb_bridge.log"
+
+start() {
+    echo "Starting knomi_usb_bridge..."
+    if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        echo "Already running (pid $(cat "$PIDFILE"))"
+        return 0
+    fi
+    "$DAEMON" "$SCRIPT" --socket "$SOCKET" --serial-vid-pid "$VIDPID" --hz 4 >>"$LOGFILE" 2>&1 &
+    echo $! > "$PIDFILE"
+}
+
+stop() {
+    echo "Stopping knomi_usb_bridge..."
+    if [ -f "$PIDFILE" ]; then
+        kill "$(cat "$PIDFILE")" 2>/dev/null
+        rm -f "$PIDFILE"
+    fi
+}
+
+case "$1" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    restart)
+        stop
+        sleep 1
+        start
+        ;;
+    status)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "knomi_usb_bridge running (pid $(cat "$PIDFILE"))"
+            exit 0
+        fi
+        echo "knomi_usb_bridge stopped"
+        exit 1
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

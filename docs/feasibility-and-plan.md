@@ -72,6 +72,13 @@ Verified against `KNOMI2/Hardware/BIGTREETECH Knomi V2.0-SCH.pdf`, `KNOMI2/Hardw
 
 ### USB Enumeration Commands
 
+> **Verified on target KNOMI V2 (Windows bench):**
+> - **USB bridge:** `USB-SERIAL CH340K` — **VID `0x1A86`, PID `0x7522`** (confirm `1a86:7522` driver binding on the K1 Max `ch341` kernel module during host verification).
+> - **Silicon (`esptool flash-id`):** `ESP32-S3 (QFN56) rev v0.2`, 240 MHz, 40 MHz crystal, **Embedded PSRAM 8MB (`AP_3v3`)**.
+> - **Flash:** GigaDevice `c8:4018` (`GD25Q128E`), **16 MB**, quad eFuse, 3.3 V.
+> - **Auto-download:** Confirmed working via `CH340K` DTR/RTS without pressing `BOOT0`; hard reset via RTS returns cleanly to stock UI.
+> - **Full 16 MB stock backup:** Verified locally (`backups/knomi2_stock_full_16MB.bin`, gitignored). Extracted bootloader (`0x0`), partition table (`0x8000`), and `app0` (`0x10000`) match the upstream `DIO` 16 MB 80 MHz SHA-256 checksums below byte-for-byte.
+
 Windows (PowerShell):
 ```powershell
 [System.IO.Ports.SerialPort]::GetPortNames()

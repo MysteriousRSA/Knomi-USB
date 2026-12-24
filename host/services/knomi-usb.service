@@ -1,0 +1,18 @@
+[Unit]
+Description=Knomi-USB Read-Only Klipper UDS Telemetry Bridge
+After=klipper.service
+Wants=klipper.service
+
+[Service]
+Type=simple
+User=riccorbypro
+Group=dialout
+ExecStart=/usr/bin/python3 /home/riccorbypro/knomi-usb/knomi_usb_bridge.py \
+    --socket /home/riccorbypro/printer_data/comms/klippy.sock \
+    --serial-vid-pid 1a86:7522 \
+    --hz 4
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

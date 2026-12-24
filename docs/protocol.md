@@ -60,6 +60,13 @@ Sent at `4–10 Hz` while the host service is running (recommended default: `4 H
 | `a` | float | Yes | mm/s² | `toolhead.max_accel` |
 | `fu` | float | No | mm | `print_stats.filament_used` |
 | `act` | string | No | `homing`, `probing`, `qgling`, `heating_nozzle`, `heating_bed` | Optional `gcode_macro _KNOMI_STATUS` |
+| `ct` / `ctg` | float | No | °C | Optional `heater_generic chamber` / `temperature_fan chamber_*` |
+| `fn` | string | No | Shortened basename | `print_stats.filename` (active/paused/complete) |
+| `et` / `rem` | uint32 | No | seconds | `print_stats.print_duration` & estimated remaining time |
+| `ly` / `lt` | uint16 | No | layer index | `print_stats.info.current_layer` / `total_layer` |
+| `fan` | int | No | `0`–`100` % | `fan.speed * 100` |
+| `caps` | uint16 | No | Capability bitmask | `control`, `qgl`, `ztilt`, `bed_mesh`, `can_extrude`, `load`, `unload`, `chamber_heater` |
+| `host` | string | No | e.g. `kevin.local:6969` | Config Studio URL (sent periodically, cached on display) |
 | `bl` | int | No | `1`–`16` | Optional `AW9364` backlight override |
 
 ---
@@ -69,11 +76,14 @@ Sent at `4–10 Hz` while the host service is running (recommended default: `4 H
 All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,<json>*<CRC16>\n`, max 640 bytes):
 
 - **Device Config (`@K1C,` → `@K1CR,`):**
-  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`)
+  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`, `gif_temps`, `sleep_min`, `presets`)
   - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately
   - `{"op":"reset"}` — restores default settings without removing GIFs
   - `{"op":"reboot"}` — flushes ACK and performs a clean `ESP.restart()`
   - `{"op":"factory_reset"}` — removes `/gifs/*` and `/config.json`, restores defaults, and reboots
+- **Touch Printer Actions (`@K1A,` → `@K1AR,`):**
+  - Display emits `@K1A,{"id":<seq>,"act":"<action>",...}*XXXX\n` for allowlisted controls (`home`, `level`, `bed_mesh`, `motors_off`, `cooldown`, `pause`, `resume`, `cancel`, `set_temp`, `preheat`, `extrude`, `load_filament`, `unload_filament`).
+  - Host validates safety interlocks (read-only flag, `can_extrude`, bounded temps/distances) and replies `@K1AR,{"id":<seq>,"ok":1|0,"msg":"...","err":"..."}*XXXX\n`.
 - **GIF Pack Management (`@K1G,` → `@K1GR,`):**
   - `{"op":"list"}` — returns LittleFS `total`/`used`, `psram` size, and installed `/gifs/<slot>.gif` entries
   - `{"op":"put","n":"<slot>","s":<bytes>}` — starts atomic temp-file upload
@@ -88,7 +98,7 @@ All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,
 Emitted once per second by the firmware (read-only diagnostic heartbeat; safe to ignore if the host only writes):
 
 ```text
-@K1R,{"fw":"0.1.0","seq":42,"ok":42,"bad":0,"stale":0}*XXXX\n
+@K1R,{"fw":"0.9.0","seq":42,"ok":42,"bad":0,"stale":0,"cr":1}*XXXX\n
 ```
 
 | Field | Type | Meaning |
@@ -98,6 +108,7 @@ Emitted once per second by the firmware (read-only diagnostic heartbeat; safe to
 | `ok` | uint32 | Total CRC-valid telemetry frames accepted since boot |
 | `bad` | uint32 | Total malformed or bad-CRC frames rejected since boot |
 | `stale` | uint8 | `1` if display is currently in `STALE` / `NO LINK` state, `0` if live |
+| `cr` | uint32 | Config revision counter (increments on on-device Settings edits so host refreshes cache) |
 
 ---
 

@@ -142,6 +142,25 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "light-ceramic",
+        "name": "Light Ceramic",
+        "builtin": True,
+        "config": {
+            "accent": "#C02F30",
+            "value": "#B45309",
+            "bed": "#0284C7",
+            "bg": "#FFFFFF",
+            "brightness": 16,
+            "stale_brightness": 10,
+            "rotation": 0,
+            "default_page": 0,
+            "use_gifs": True,
+            "gif_temps": True,
+            "print_gif": False,
+            "sleep_min": 0,
+        },
+    },
+    {
         "id": "ultraviolet",
         "name": "Ultraviolet",
         "builtin": True,
@@ -168,8 +187,8 @@ PREVIEW_PRESETS: dict[str, dict[str, Any]] = {
     "qgling": {"st": "standby", "ks": "ready", "act": "qgling", "nt": 150.0, "ntg": 150.0, "bt": 60.0, "btg": 60.0, "pr": 0.0, "v": 80.0, "ev": 0.0, "a": 8000, "fu": 0.0},
     "heating_nozzle": {"st": "standby", "ks": "ready", "act": "heating_nozzle", "nt": 168.0, "ntg": 220.0, "bt": 60.0, "btg": 60.0, "pr": 0.0, "v": 0.0, "ev": 0.0, "a": 12000, "fu": 0.0},
     "heating_bed": {"st": "standby", "ks": "ready", "act": "heating_bed", "nt": 42.0, "ntg": 0.0, "bt": 48.0, "btg": 80.0, "pr": 0.0, "v": 0.0, "ev": 0.0, "a": 12000, "fu": 0.0},
-    "printing": {"st": "printing", "ks": "ready", "nt": 220.2, "ntg": 220.0, "bt": 60.0, "btg": 60.0, "pr": 0.62, "v": 235.0, "ev": 14.2, "a": 15000, "fu": 4820.0},
-    "paused": {"st": "paused", "ks": "ready", "nt": 215.0, "ntg": 220.0, "bt": 60.0, "btg": 60.0, "pr": 0.62, "v": 0.0, "ev": 0.0, "a": 15000, "fu": 4820.0},
+    "printing": {"st": "printing", "ks": "ready", "nt": 220.2, "ntg": 220.0, "bt": 60.0, "btg": 60.0, "ct": 42.1, "ctg": 45.0, "pr": 0.62, "fn": "stealthburner", "et": 3720, "rem": 2280, "ly": 84, "lt": 140, "fan": 80, "v": 235.0, "ev": 14.2, "a": 15000, "fu": 4820.0},
+    "paused": {"st": "paused", "ks": "ready", "nt": 215.0, "ntg": 220.0, "bt": 60.0, "btg": 60.0, "ct": 41.5, "ctg": 45.0, "pr": 0.62, "fn": "stealthburner", "et": 3720, "rem": 2280, "ly": 84, "lt": 140, "fan": 50, "v": 0.0, "ev": 0.0, "a": 15000, "fu": 4820.0},
     "complete": {"st": "complete", "ks": "ready", "nt": 180.0, "ntg": 0.0, "bt": 52.0, "btg": 0.0, "pr": 1.0, "v": 0.0, "ev": 0.0, "a": 12000, "fu": 7850.0},
     "error": {"st": "error", "ks": "shutdown", "nt": 35.0, "ntg": 0.0, "bt": 30.0, "btg": 0.0, "pr": 0.0, "v": 0.0, "ev": 0.0, "a": 0, "fu": 0.0},
 }
@@ -190,6 +209,8 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
         out["rotation"] = int(raw["rotation"]) % 4
     if "default_page" in raw:
         out["default_page"] = max(0, min(2, int(raw["default_page"])))
+    if "sleep_min" in raw:
+        out["sleep_min"] = max(0, min(120, int(raw["sleep_min"])))
     for bool_key in ("use_gifs", "gif_temps", "print_gif"):
         if bool_key in raw:
             out[bool_key] = bool(raw[bool_key])
@@ -539,6 +560,8 @@ class EmbeddedBridgeBackend:
         return None
 
     def telemetry(self) -> dict[str, Any]:
+        from knomi_usb_bridge import find_esptool_cmd
+
         ser = self.ctrl.ser
         uds = self.ctrl.uds
         return {
@@ -548,6 +571,8 @@ class EmbeddedBridgeBackend:
             "heartbeat": self.ctrl.last_heartbeat,
             "upload": dict(self.ctrl.upload_progress),
             "control_enabled": bool(self.ctrl.control_enabled),
+            "can_flash": bool(find_esptool_cmd()),
+            "flashing": bool(getattr(self.ctrl, "is_flashing", False)),
             "capabilities": self.ctrl.get_capabilities(),
             "klipper": {
                 "connected": uds.connected,
@@ -558,6 +583,9 @@ class EmbeddedBridgeBackend:
                 "telemetry": self.ctrl.last_payload,
             },
         }
+
+    def start_flash_firmware(self, fw_bytes: bytes, filename: str = "firmware.bin") -> dict[str, Any]:
+        return self.ctrl.start_flash_firmware(fw_bytes, filename)
 
     def set_control_enabled(self, enabled: bool) -> dict[str, Any]:
         return self.ctrl.set_control_enabled(enabled)
@@ -831,6 +859,15 @@ HTML_PAGE = r"""<!doctype html>
         <div class="field">
           <label><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /> Use printing.gif instead of 360° % gauge</label>
         </div>
+        <div class="field">
+          <label>Idle Screen Sleep</label>
+          <select id="selSleep" onchange="onDraftEdit()">
+            <option value="0">Off (Always On)</option>
+            <option value="5">5 minutes</option>
+            <option value="10">10 minutes</option>
+            <option value="30">30 minutes</option>
+          </select>
+        </div>
 
         <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
           <div class="slot-meta" style="margin-bottom:6px; color:var(--gold); font-weight:600;">Touch Preheat Presets (Nozzle / Bed °C)</div>
@@ -904,11 +941,30 @@ HTML_PAGE = r"""<!doctype html>
       </div>
       <div id="uploadMsg" class="slot-meta" style="color:var(--gold); margin-top:4px; min-height:18px;"></div>
       <div class="slot-list" id="slotList"></div>
+
+      <div style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border);">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+          <h2 style="margin:0;">Firmware Update (.bin)</h2>
+          <button class="xs" id="btnFwUpload" onclick="pickFirmwareUpload()">Upload .bin</button>
+        </div>
+        <div class="slot-meta" id="fwHint">
+          Flashes <code>app0</code> at <code>0x10000</code> via host <code>esptool</code> (preserves installed GIFs and settings).
+        </div>
+      </div>
+
+      <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+          <h2 style="margin:0;">_KNOMI_STATUS Macro Helper</h2>
+          <button class="xs" onclick="copyKnomiMacro()">Copy Macro</button>
+        </div>
+        <div class="slot-meta">Add to <code>printer.cfg</code> to trigger homing / probing / QGL animations automatically.</div>
+      </div>
     </div>
   </div>
 </div>
 
 <input type="file" id="filePicker" accept=".gif,.c" style="display:none" />
+<input type="file" id="fwPicker" accept=".bin" style="display:none" />
 <input type="file" id="presetFilePicker" accept=".json" style="display:none" />
 <div id="toast" class="toast"></div>
 
@@ -952,6 +1008,7 @@ function getDraft() {
     stale_brightness: Number(document.getElementById('rStaleBl').value),
     rotation: Number(document.getElementById('selRot').value),
     default_page: Number(document.getElementById('selPage').value),
+    sleep_min: Number(document.getElementById('selSleep').value || 0),
     use_gifs: document.getElementById('chkUseGifs').checked,
     gif_temps: document.getElementById('chkGifTemps').checked,
     print_gif: document.getElementById('chkPrintGif').checked,
@@ -982,6 +1039,7 @@ function applyConfigToForm(c, markDirty = false) {
     document.getElementById('selPage').value = String(c.default_page);
     setSimPage(Number(c.default_page));
   }
+  if (c.sleep_min !== undefined) document.getElementById('selSleep').value = String(c.sleep_min);
   if (c.use_gifs !== undefined) document.getElementById('chkUseGifs').checked = !!c.use_gifs;
   if (c.gif_temps !== undefined) document.getElementById('chkGifTemps').checked = !!c.gif_temps;
   if (c.print_gif !== undefined) document.getElementById('chkPrintGif').checked = !!c.print_gif;
@@ -1042,12 +1100,22 @@ function onSimStateChange() {
   drawSimulator();
 }
 
-function hexDim(hex, scale) {
-  const n = parseInt(hex.replace('#',''), 16);
+function isLightHex(hex) {
+  const n = parseInt((hex || '#000000').replace('#',''), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return ((r * 299 + g * 587 + b * 114) / 1000) >= 145;
+}
+
+function dimHexStr(hex, scale) {
+  const n = parseInt((hex || '#000000').replace('#',''), 16);
   const r = Math.round(((n >> 16) & 255) * scale);
   const g = Math.round(((n >> 8) & 255) * scale);
   const b = Math.round((n & 255) * scale);
   return `rgb(${r},${g},${b})`;
+}
+
+function hexDim(hex, scale) {
+  return dimHexStr(hex, scale);
 }
 
 function drawSimulator() {
@@ -1068,10 +1136,21 @@ function drawSimulator() {
   ctx.fillStyle = cfg.bg;
   ctx.fillRect(0, 0, 240, 240);
 
-  const accDk = hexDim(cfg.accent, 0.25);
-  const bedDk = hexDim(cfg.bed, 0.25);
-  const cardBg = (cfg.bg.toLowerCase() === '#000000') ? '#141215' : hexDim(cfg.bg, 0.75);
-  const muted = '#8A8F99';
+  // Mirror firmware adaptive light/dark contrast palette
+  const isLight = isLightHex(cfg.bg);
+  const txtCol  = isLight ? '#0F172A' : '#FFFFFF';
+  const muted   = isLight ? '#475569' : '#94A3B8';
+  const cardBg  = isLight ? '#E8EDF4' : (cfg.bg.toLowerCase() === '#000000' ? '#181D29' : hexDim(cfg.bg, 0.75));
+  const divider = isLight ? '#CBD5E1' : '#2E2426';
+  const accCol  = (isLight && isLightHex(cfg.accent)) ? dimHexStr(cfg.accent, 0.55) : cfg.accent;
+  const valCol  = (isLight && isLightHex(cfg.value))  ? dimHexStr(cfg.value, 0.52)  : cfg.value;
+  const bedCol  = (isLight && isLightHex(cfg.bed))    ? dimHexStr(cfg.bed, 0.55)    : cfg.bed;
+  const accDk   = isLight ? '#D5DCE6' : hexDim(cfg.accent, 0.25);
+  const bedDk   = isLight ? '#CFE0EE' : hexDim(cfg.bed, 0.25);
+  const okCol   = isLight ? '#15803D' : '#2ECC71';
+  const warnCol = isLight ? '#B45309' : '#FF9F1C';
+  const errCol  = isLight ? '#B91C1C' : '#EF4444';
+  const eyeBase = isLight ? accCol : '#FFE7C2';
 
   const drawArc = (r, lw, startDeg, endDeg, pct, trackCol, indCol, opa = 1) => {
     const toRad = d => (d * Math.PI) / 180;
@@ -1113,85 +1192,86 @@ function drawSimulator() {
 
   if (simPage === 0) {
     if (showingLocalGif) {
-      if (cfg.gif_temps) drawText('N 32°   B 29°', 120, 212, 13, muted, 600);
+      if (cfg.gif_temps) {
+        drawRoundRect(47, 190, 146, 22, 11, cardBg, divider, 1);
+        drawText('N 32°  B 29°  C 24°', 120, 201, 11, txtCol, 600);
+      }
     } else if (st === 'printing') {
-      drawArc(104, 16, -90, 270, 0.62, accDk, cfg.accent);
-      drawText('62%', 120, 84, 46, cfg.value, 700);
-      [{ x: 87, h: 32, col: cfg.accent }, { x: 113, h: 24, col: '#4ADE80' }, { x: 139, h: 30, col: cfg.value }].forEach(b => {
-        drawRoundRect(b.x, 118, 14, 42, 7, '#241B1C');
-        drawRoundRect(b.x, 160 - b.h, 14, b.h, 7, b.col);
-      });
-      drawText('SPD   EXT   ACC', 120, 172, 11, muted, 600);
-      drawText('N 220°   B 60°', 120, 198, 13, '#F8FAFC', 600);
+      drawArc(100, 14, -90, 270, 0.62, accDk, accCol);
+      drawText('stealthburner', 120, 42, 11, muted, 600);
+      drawText('62%', 120, 78, 46, valCol, 700);
+      drawText('ETA 38m', 120, 128, 15, txtCol, 600);
+      drawText('L 84/140   FAN 80%', 120, 152, 11, muted, 600);
+      drawText('N 220°   B 60°', 120, 194, 13, txtCol, 600);
     } else if (st === 'heating_nozzle' || st === 'heating_bed') {
       const noz = (st === 'heating_nozzle');
-      const col = noz ? cfg.accent : cfg.bed;
+      const col = noz ? accCol : bedCol;
       const dk  = noz ? accDk : bedDk;
       const ratio = noz ? 168 / 220 : 48 / 80;
-      drawArc(104, 16, -90, 270, ratio, dk, col);
-      drawText(noz ? '168°' : '48°', 120, 62, 32, cfg.value, 700);
-      drawText(noz ? 'HEATING NOZZLE' : 'HEATING BED', 120, 98, 11, muted, 600);
+      drawArc(100, 14, -90, 270, ratio, dk, col);
+      drawText(noz ? '168°' : '48°', 120, 60, 32, valCol, 700);
+      drawText(noz ? 'HEATING NOZZLE' : 'HEATING BED', 120, 96, 11, muted, 600);
       drawRoundRect(53, 116, 134, 24, 12, dk);
       const grad = ctx.createLinearGradient(53, 0, 187, 0);
-      grad.addColorStop(0, col); grad.addColorStop(1, cfg.value);
+      grad.addColorStop(0, col); grad.addColorStop(1, valCol);
       drawRoundRect(53, 116, Math.round(134 * ratio), 24, 12, grad);
-      drawText(noz ? '/ 220°' : '/ 80°', 120, 184, 22, '#F8FAFC', 600);
+      drawText(noz ? '/ 220°' : '/ 80°', 120, 184, 22, txtCol, 600);
     } else {
       const pulse = 0.65 + 0.35 * Math.sin(now * 0.0024);
       const isErr = (st === 'error'), isDone = (st === 'complete'), isPaused = (st === 'paused');
-      const ringCol = isStale ? '#F59E0B' : (isErr ? '#EF4444' : (isDone ? '#22C55E' : (isPaused ? '#F59E0B' : cfg.accent)));
+      const ringCol = isStale ? '#F59E0B' : (isErr ? errCol : (isDone ? okCol : (isPaused ? warnCol : accCol)));
       const ringDk  = isStale ? '#3B2306' : (isDone ? '#0B2E19' : (isPaused ? '#3B2306' : accDk));
-      drawArc(104, 16, -90, 270, isPaused ? 0.62 : 1.0, ringDk, ringCol, isStale ? 0.5 : pulse);
+      drawArc(100, 14, -90, 270, isPaused ? 0.62 : 1.0, ringDk, ringCol, isStale ? 0.5 : pulse);
 
       const blink = (!isStale && !isErr && !isPaused && !isDone && (now % 4200 > 4020 && now % 4200 < 4160));
       const glance = (!isStale && !isErr && !isPaused) ? ([0,-8,0,8,0][Math.floor(now/1800)%5]) : 0;
       const eyeH = blink ? 6 : (isStale ? 18 : (isErr ? 22 : (isPaused ? 24 : (isDone ? 40 : 50))));
       const eyeW = isStale ? 34 : (isErr ? 36 : 32);
-      const eyeCol = isStale ? '#F59E0B' : (isErr ? '#EF4444' : (isPaused ? '#F59E0B' : (isDone ? '#22C55E' : '#FFFFFF')));
+      const eyeCol = isStale ? warnCol : (isErr ? errCol : (isPaused ? warnCol : (isDone ? okCol : eyeBase)));
       drawRoundRect(88 - eyeW/2 + glance, 106 - eyeH/2, eyeW, eyeH, eyeH/2, eyeCol);
       drawRoundRect(152 - eyeW/2 + glance, 106 - eyeH/2, eyeW, eyeH, eyeH/2, eyeCol);
       const label = isStale ? 'STALE 3s' : (isErr ? 'SHUTDOWN' : (isDone ? 'COMPLETE' : (isPaused ? 'PAUSED' : 'STANDBY')));
-      drawText(label, 120, 158, 15, isStale ? '#F59E0B' : (isErr ? '#EF4444' : (isDone ? '#22C55E' : cfg.value)), 700);
-      drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 32°   B 29°', 120, 180, 13, muted, 500, isStale ? 0.5 : 1);
+      drawText(label, 120, 158, 15, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : valCol)), 700);
+      drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 32°  B 29°  C 24°', 120, 180, 12, muted, 500, isStale ? 0.5 : 1);
     }
   } else if (simPage === 1) {
-    drawArc(113, 6, -90, 270, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? '#F59E0B' : cfg.accent);
-    drawText(isStale ? 'STALE 3s' : st.toUpperCase().replace('_',' '), 120, 32, 13, isStale ? '#F59E0B' : cfg.value, 700);
-    drawRoundRect(29, 63, 86, 114, 16, cardBg, cfg.accent, 2);
-    drawText('NOZZLE', 72, 79, 11, cfg.accent, 700);
-    drawText('220°', 72, 106, 23, cfg.value, 700, isStale ? 0.5 : 1);
-    drawRoundRect(41, 130, 62, 8, 4, '#282428');
-    drawRoundRect(41, 130, 56, 8, 4, cfg.accent);
-    drawText('/ 220°', 72, 158, 13, '#F8FAFC', 600);
-    drawRoundRect(125, 63, 86, 114, 16, cardBg, cfg.bed, 2);
-    drawText('BED', 168, 79, 11, cfg.bed, 700);
-    drawText('60°', 168, 106, 23, cfg.value, 700, isStale ? 0.5 : 1);
-    drawRoundRect(137, 130, 62, 8, 4, '#282428');
-    drawRoundRect(137, 130, 58, 8, 4, cfg.bed);
-    drawText('/ 60°', 168, 158, 13, '#F8FAFC', 600);
-    drawText('62%   235 mm/s', 120, 204, 13, muted, 600);
+    drawArc(104, 6, -90, 270, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
+    drawText(isStale ? 'STALE 3s' : st.toUpperCase().replace('_',' '), 120, 38, 13, isStale ? warnCol : valCol, 700);
+    drawRoundRect(38, 66, 78, 104, 22, cardBg, accCol, 2);
+    drawText('NOZZLE', 77, 82, 11, accCol, 700);
+    drawText('220°', 77, 108, 22, valCol, 700, isStale ? 0.5 : 1);
+    drawRoundRect(49, 128, 56, 8, 4, divider);
+    drawRoundRect(49, 128, 50, 8, 4, accCol);
+    drawText('/ 220°', 77, 154, 13, txtCol, 600);
+    drawRoundRect(124, 66, 78, 104, 22, cardBg, bedCol, 2);
+    drawText('BED', 163, 82, 11, bedCol, 700);
+    drawText('60°', 163, 108, 22, valCol, 700, isStale ? 0.5 : 1);
+    drawRoundRect(135, 128, 56, 8, 4, divider);
+    drawRoundRect(135, 128, 52, 8, 4, bedCol);
+    drawText('/ 60°', 163, 154, 13, txtCol, 600);
+    drawText('CHM 42°   62%', 120, 198, 13, muted, 600);
   } else {
-    drawArc(112, 8, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? '#F59E0B' : cfg.accent);
-    drawRoundRect(63, 24, 114, 22, 11, isStale ? '#3B2306' : accDk);
-    drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 35, 11, isStale ? '#F59E0B' : cfg.value, 700);
-    drawText('NOZZLE', 74, 62, 11, cfg.accent, 700);
-    drawText('220°', 74, 82, 23, cfg.value, 700, isStale ? 0.5 : 1);
-    drawText('/ 220°', 74, 102, 11, muted, 500);
-    drawText('BED', 166, 62, 11, cfg.bed, 700);
-    drawText('60°', 166, 82, 23, cfg.value, 700, isStale ? 0.5 : 1);
-    drawText('/ 60°', 166, 102, 11, muted, 500);
-    ctx.fillStyle = '#2E2426'; ctx.fillRect(40, 115, 160, 1);
-    drawText('SPEED', 72, 130, 11, muted, 600);
-    drawText('235', 72, 150, 19, '#F8FAFC', 700, isStale ? 0.5 : 1);
-    drawText('EXTRUDE', 168, 130, 11, muted, 600);
-    drawText('+14.2', 168, 150, 19, '#4ADE80', 700, isStale ? 0.5 : 1);
-    drawText('ACC 15000 mm/s2', 120, 178, 13, muted, 600, isStale ? 0.5 : 1);
-    drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 206, 13, isStale ? '#F59E0B' : cfg.value, 700);
+    drawArc(104, 7, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
+    drawRoundRect(67, 28, 106, 22, 11, isStale ? '#3B2306' : accDk);
+    drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 39, 11, isStale ? warnCol : valCol, 700);
+    drawText('NOZZLE', 78, 64, 11, accCol, 700);
+    drawText('220°', 78, 84, 22, valCol, 700, isStale ? 0.5 : 1);
+    drawText('/ 220°', 78, 102, 11, muted, 500);
+    drawText('BED', 162, 64, 11, bedCol, 700);
+    drawText('60°', 162, 84, 22, valCol, 700, isStale ? 0.5 : 1);
+    drawText('/ 60°', 162, 102, 11, muted, 500);
+    ctx.fillStyle = divider; ctx.fillRect(46, 115, 148, 1);
+    drawText('SPEED', 78, 129, 11, muted, 600);
+    drawText('235', 78, 148, 19, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('EXTRUDE', 162, 129, 11, muted, 600);
+    drawText('+14.2', 162, 148, 19, okCol, 700, isStale ? 0.5 : 1);
+    drawText('CHM 42°  FAN 80%', 120, 174, 11, muted, 600, isStale ? 0.5 : 1);
+    drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 198, 13, isStale ? warnCol : valCol, 700);
   }
 
   [-12, 0, 12].forEach((dx, i) => {
     const w = (i === simPage) ? 10 : 5;
-    drawRoundRect(120 + dx - w/2, 224, w, 5, 3, (i === simPage) ? cfg.accent : '#3A3A44');
+    drawRoundRect(120 + dx - w/2, 217, w, 5, 3, (i === simPage) ? accCol : divider);
   });
 }
 
@@ -1617,6 +1697,54 @@ async function delGif(slot) {
   } catch (e) { toast('Error: ' + e.message); }
 }
 
+function pickFirmwareUpload() {
+  const fp = document.getElementById('fwPicker');
+  fp.value = '';
+  fp.click();
+}
+
+document.getElementById('fwPicker').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) {
+    toast('Firmware file too large (max 5 MB)');
+    return;
+  }
+  if (!confirm(`Flash ${file.name} (${(file.size/1024).toFixed(0)} KB) to the KNOMI V2?\n\nInstalled GIFs and settings are preserved. Klipper prints are unaffected.`)) return;
+  const buf = await file.arrayBuffer();
+  const msg = document.getElementById('uploadMsg');
+  msg.style.color = 'var(--gold)';
+  msg.textContent = `Uploading ${file.name} to host flasher...`;
+  try {
+    const r = await fetch(`/api/firmware/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: new Uint8Array(buf),
+    });
+    const res = await r.json();
+    if (!r.ok) throw new Error(res.error || r.statusText);
+    toast(`Flashing ${file.name}...`);
+    if (activeJobTimer) clearInterval(activeJobTimer);
+    activeJobTimer = setInterval(pollTelemetry, 400);
+    pollTelemetry();
+  } catch (e) {
+    msg.style.color = '#f87171';
+    msg.textContent = 'Flash failed: ' + e.message;
+    toast('Flash failed: ' + e.message);
+  }
+});
+
+async function copyKnomiMacro() {
+  const macro = `[gcode_macro _KNOMI_STATUS]
+variable_homing: False
+variable_probing: False
+variable_qgling: False
+variable_heating_nozzle: False
+variable_heating_bed: False
+gcode:`;
+  await copyText(macro, 'Copied _KNOMI_STATUS macro snippet!');
+}
+
 // Check if page was opened with a shared preset link (?preset=KNOMI1:...)
 (async function init() {
   await loadFullState(false);
@@ -1694,6 +1822,18 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
             try:
                 parsed_url = urllib.parse.urlparse(self.path)
                 route = parsed_url.path
+
+                if route == "/api/firmware/upload":
+                    if not hasattr(backend, "start_flash_firmware"):
+                        raise ValueError("Web UI firmware flashing requires embedded Klipper bridge mode")
+                    qs = urllib.parse.parse_qs(parsed_url.query)
+                    filename = (qs.get("filename") or ["firmware.bin"])[0]
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0 or length > 5 * 1024 * 1024:
+                        raise ValueError("Invalid firmware payload size (expected 100 KB .. 5 MB)")
+                    fw_bytes = self.rfile.read(length)
+                    self._send_json(HTTPStatus.ACCEPTED, backend.start_flash_firmware(fw_bytes, filename=filename))
+                    return
 
                 if route == "/api/gifs/upload":
                     ctype = (self.headers.get("Content-Type") or "").lower()

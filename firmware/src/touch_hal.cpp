@@ -42,6 +42,7 @@ bool g_lv_pressed = false;
 bool g_lv_pending_press = false;
 uint32_t g_last_action_ms = 0;
 uint32_t g_last_touch_ms = 0;
+uint32_t g_suppress_until = 0;
 lv_indev_drv_t g_indev_drv;
 bool g_lvgl_registered = false;
 
@@ -169,10 +170,30 @@ void touch_hal_set_rotation(uint8_t rot) {
     g_rotation = rot & 3U;
 }
 
+bool touch_hal_is_touched() {
+    return g_touch_down || g_irq_flag;
+}
+
+void touch_hal_suppress_until(uint32_t until_ms) {
+    g_suppress_until = until_ms;
+    g_touch_down = false;
+    g_lv_pressed = false;
+    g_lv_pending_press = false;
+}
+
 TouchAction touch_hal_poll(uint32_t now_ms) {
     if (!g_initialized) {
         return TouchAction::None;
     }
+
+    if (g_suppress_until != 0 && static_cast<int32_t>(g_suppress_until - now_ms) > 0) {
+        g_irq_flag = false;
+        g_touch_down = false;
+        g_lv_pressed = false;
+        g_lv_pending_press = false;
+        return TouchAction::None;
+    }
+    g_suppress_until = 0;
 
     if (g_touch_down && (now_ms - g_last_touch_ms) > 140) {
         g_touch_down = false;

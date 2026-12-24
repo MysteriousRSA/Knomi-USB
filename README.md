@@ -122,7 +122,7 @@ KNOMI V2 Custom Firmware (firmware/)
 ## Repository Layout
 
 - [`scripts/install.sh`](scripts/install.sh) — One-command Linux `systemd` installer & uninstaller
-- [`firmware/`](firmware/README.md) — PlatformIO / Arduino / LVGL 8.3.11 firmware for ESP32-S3R8 (`v0.5.0`)
+- [`firmware/`](firmware/README.md) — PlatformIO / Arduino / LVGL 8.3.11 firmware for ESP32-S3R8 (`v0.9.0`)
 - [`host/`](host/README.md) — Pure-stdlib Linux Klipper UDS bridge, embedded Config Studio (`:6969`), USB-C CLI, default GIF pack, unit tests, and `systemd` / SysV service files
 - [`docs/parity-roadmap.md`](docs/parity-roadmap.md) — Five-phase roadmap (`v0.5.0` → `v1.0.0`) toward full KNOMI V2 touch-control feature parity
 - [`docs/protocol.md`](docs/protocol.md) — Framed `@K1` telemetry, `@K1C` config, `@K1G` GIF upload, and `@K1A` action USB-C protocol specification
@@ -135,11 +135,11 @@ KNOMI V2 Custom Firmware (firmware/)
 
 We are actively building full stock KNOMI V2 touch-control parity across 5 phases (see [`docs/parity-roadmap.md`](docs/parity-roadmap.md)):
 
-- **Phase 1 (`v0.5.0` — Current):** Native rotation-aware LVGL touch driver + 4-way swipes, `@K1A`/`@K1AR` bidirectional action protocol, allowlisted Klipper G-code bridge (enabled by default, toggleable in Config Studio), chamber temperature readout, configurable PLA/PETG/ABS presets, and Linux installer script.
-- **Phase 2 (`v0.6.0`):** On-screen Touch Control Hub (Temperature presets & steppers, Home/QGL/Z-Tilt/Bed Mesh, Extrude/Retract with cold-extrusion interlock).
-- **Phase 3 (`v0.7.0`):** Active Print controls (Pause/Resume/confirmed Cancel) + Filename, ETA, Layer count, and Fan `%` telemetry.
-- **Phase 4 (`v0.8.0`):** On-device Settings & Device Info pages + Idle Screen Sleep with wake-on-touch.
-- **Phase 5 (`v1.0.0`):** Browser `.bin` firmware updater in Config Studio + final polish.
+- **Phase 1 (`v0.5.0` — Done):** Native rotation-aware LVGL touch driver + 4-way swipes, `@K1A`/`@K1AR` bidirectional action protocol, allowlisted Klipper G-code bridge (enabled by default, toggleable in Config Studio), chamber temperature readout, configurable PLA/PETG/ABS presets, and Linux installer script.
+- **Phase 2 (`v0.6.0` — Done):** On-screen Touch Control Hub (Temperature presets & steppers, Home/QGL/Z-Tilt/Bed Mesh, Extrude/Retract with cold-extrusion interlock).
+- **Phase 3 (`v0.7.0` — Done in `v0.9.0`):** Active Print controls (Pause/Resume/confirmed Cancel) + Filename, ETA, Layer count, and Fan `%` telemetry + `_KNOMI_STATUS` macro helper.
+- **Phase 4 (`v0.8.0` — Done in `v0.9.0`):** On-device Settings & Device Info pages + Idle Screen Sleep with wake-on-touch.
+- **Phase 5 (`v0.9.0` — Current):** Browser `.bin` firmware updater in Config Studio, adaptive light/dark contrast palette, BTT-inspired circular `56×56` medallion buttons, and bezel-safe `R <= 90 px` touch geometry (`v1.0.0` held until approved).
 
 ---
 

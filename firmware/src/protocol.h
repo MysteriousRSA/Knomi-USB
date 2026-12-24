@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-#define KNOMI_FW_VERSION "0.6.0"
+#define KNOMI_FW_VERSION "0.9.0"
 #define KNOMI_STALE_TIMEOUT_MS 1500U
 #define KNOMI_MAX_FRAME_LEN 1536U
 
@@ -29,6 +29,8 @@ struct TelemetryState {
     char print_state[16];     // standby, printing, paused, complete, cancelled, error, offline
     char klipper_state[16];   // ready, startup, shutdown, error, disconnected
     char activity[16];        // "", homing, probing, qgling, heating_nozzle, heating_bed (_KNOMI_STATUS)
+    char filename[24];        // Shortened active print filename
+    char host_url[32];        // Studio URL cached across frames (e.g. "kevin.local:6969")
 
     float nozzle_temp;
     float nozzle_target;
@@ -39,6 +41,11 @@ struct TelemetryState {
     bool  has_chamber;
     uint16_t caps;
     float progress;           // 0.0 .. 1.0
+    uint32_t elapsed_sec;     // print_duration in seconds
+    uint32_t remaining_sec;   // estimated remaining seconds (0 = unknown)
+    uint16_t layer_cur;       // current layer (0 = unknown)
+    uint16_t layer_tot;       // total layers (0 = unknown)
+    int8_t   fan_pct;         // -1 = unknown, 0..100 = part cooling fan %
     float live_velocity;      // mm/s
     float live_extruder_vel;  // mm/s (signed)
     float max_accel;          // mm/s^2
@@ -68,7 +75,7 @@ FrameKind protocol_feed_byte(
 );
 
 // Format a framed `@K1R,{...}*XXXX\n` heartbeat line into `out`.
-size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, char *out, size_t out_size);
+size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, uint32_t cfg_rev, char *out, size_t out_size);
 
 // Format a framed `@K1A,{"id":...,"act":"...",...}*XXXX\n` display-to-host action request into `out`.
 // `extra_fields` may be nullptr/empty or pre-formatted JSON key/value pairs without leading comma (e.g. `"heater":"extruder","target":210`).

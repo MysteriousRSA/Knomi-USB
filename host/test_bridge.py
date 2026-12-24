@@ -22,6 +22,8 @@ from knomi_usb_bridge import (
     is_printer_active,
     merge_klipper_status,
     resolve_printer_action,
+    shorten_print_filename,
+    validate_esp32s3_firmware_bin,
 )
 from knomi_gifs import (
     HAS_PIL,
@@ -330,12 +332,46 @@ class BridgeTests(unittest.TestCase):
     def test_preheat_presets_preserved_in_share_code(self) -> None:
         cfg = {
             "accent": "#C02F30",
+            "sleep_min": 10,
             "presets": {"pla": [205, 55], "petg": [235, 75], "abs": [260, 100]},
         }
         code = encode_share_code("Custom Temps", cfg)
         decoded = decode_share_payload(code)
+        self.assertEqual(decoded["config"]["sleep_min"], 10)
         self.assertEqual(decoded["config"]["presets"]["pla"], [205, 55])
         self.assertEqual(decoded["config"]["presets"]["abs"], [260, 100])
+
+    def test_rich_print_telemetry_and_firmware_bin_validation(self) -> None:
+        self.assertEqual(shorten_print_filename("voron/parts/stealthburner_body_v2.gcode", 18), "stealthburner_bod~")
+        status = {
+            "extruder": {"temperature": 220.0, "target": 220.0},
+            "heater_bed": {"temperature": 60.0, "target": 60.0},
+            "print_stats": {
+                "state": "printing",
+                "filename": "jobs/benchy_test.gcode",
+                "print_duration": 600.0,
+                "filament_used": 1500.0,
+                "info": {"current_layer": 40, "total_layer": 120},
+            },
+            "display_status": {"progress": 0.5},
+            "fan": {"speed": 0.8},
+            "webhooks": {"state": "ready"},
+        }
+        p = build_telemetry_payload(status, seq=1, uds_connected=True, host_url="kevin.local:6969")
+        self.assertEqual(p["fn"], "benchy_test")
+        self.assertEqual(p["et"], 600)
+        self.assertEqual(p["rem"], 600)
+        self.assertEqual(p["ly"], 40)
+        self.assertEqual(p["lt"], 120)
+        self.assertEqual(p["fan"], 80)
+        self.assertEqual(p["host"], "kevin.local:6969")
+
+        # Valid ESP32-S3 magic image passes; wrong magic / too small fail
+        validate_esp32s3_firmware_bin(b"\xE9" + b"\x00" * 120_000)
+        with self.assertRaises(ValueError):
+            validate_esp32s3_firmware_bin(b"\x00" * 120_000)
+        with self.assertRaises(ValueError):
+            validate_esp32s3_firmware_bin(b"\xE9" * 1024)
 
 
 if __name__ == "__main__":

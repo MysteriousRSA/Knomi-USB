@@ -1,6 +1,6 @@
 # Animated GIF Themes & USB-C Config Studio
 
-Knomi-USB (`v0.3.0+`) provides a custom animated GIF theme system and persistent display configuration **entirely over USB-C** — no Wi-Fi, no Moonraker, and no firmware recompiling required.
+Knomi-USB (`v0.9.0`) provides a custom animated GIF theme system, adaptive light/dark UI contrast, configurable preheat presets, browser `.bin` firmware updates, and persistent display configuration **entirely over USB-C** — no Wi-Fi, no Moonraker, and no firmware recompiling required.
 
 ## Storage & Memory Architecture
 
@@ -45,10 +45,12 @@ http://kevin.local:6969
 ```
 
 Features:
-- **Interactive 240×240 live display preview** — see color, brightness, rotation, page, and local `.gif` changes immediately in the browser before clicking **Apply & Save**
-- Theme color presets + pickers (`accent`, `value`, `bed`, `bg`), live & stale backlight sliders (`1–16`), screen rotation (`0°/90°/180°/270°`), default boot page, and GIF toggles — persisted to `/config.json`
+- **Interactive 240×240 live display preview** — adaptive light/dark contrast simulation matching on-device rendering before clicking **Apply & Save**
+- Theme color presets (including **Light Ceramic** white theme) + pickers (`accent`, `value`, `bed`, `bg`), live & stale backlight sliders (`1–16`), screen rotation (`0°/90°/180°/270°`), default boot page, **Idle Screen Sleep** (`Off / 5m / 10m / 30m`), configurable **PLA / PETG / ABS** preheat presets, and GIF toggles — persisted to `/config.json`
+- **Firmware Update (`.bin`)** — validates ESP32-S3 header, pauses serial telemetry cleanly, flashes `app0` at `0x10000` via host `esptool` (preserving `/gifs/` and `/config.json`), and reconnects automatically
+- **`_KNOMI_STATUS` Macro Helper** — 1-click copy snippet for automatic homing / probing / QGL animations
 - **Physical screen preview** (8 s temporary override, auto-returning to live Klipper telemetry)
-- Per-slot **Upload `.gif` / LVGL `.c`** with live progress bar, `>240×240` dimension warning, CRC-16 verification, and instant hot-reload
+- Per-slot **Upload `.gif` / LVGL `.c`** with automatic `<=240×240` `GIF89a` + Global Color Table optimization, live progress bar, CRC-16 verification, and instant hot-reload
 
 ---
 

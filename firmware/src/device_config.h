@@ -23,6 +23,7 @@ struct DeviceConfig {
     uint16_t petg_bed;         // Configurable PETG bed preset (°C, default 80)
     uint16_t abs_noz;          // Configurable ABS nozzle preset (°C, default 255)
     uint16_t abs_bed;          // Configurable ABS bed preset (°C, default 105)
+    uint8_t  sleep_min;        // Idle backlight-off timeout in minutes (0 = disabled)
 };
 
 void device_config_defaults(DeviceConfig &cfg);

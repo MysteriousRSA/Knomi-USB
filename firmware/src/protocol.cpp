@@ -121,6 +121,10 @@ FrameKind process_line(
     copy_str_field(doc["st"]  | "", state.print_state, sizeof(state.print_state), "standby");
     copy_str_field(doc["ks"]  | "", state.klipper_state, sizeof(state.klipper_state), "ready");
     copy_str_field(doc["act"] | "", state.activity, sizeof(state.activity), "");
+    copy_str_field(doc["fn"]  | "", state.filename, sizeof(state.filename), "");
+    if (doc.containsKey("host")) {
+        copy_str_field(doc["host"] | "", state.host_url, sizeof(state.host_url), state.host_url);
+    }
 
     state.nozzle_temp       = doc["nt"]  | state.nozzle_temp;
     state.nozzle_target     = doc["ntg"] | 0.0f;
@@ -136,7 +140,19 @@ FrameKind process_line(
         state.chamber_target = 0.0f;
     }
     state.caps              = doc["caps"] | state.caps;
-    state.progress          = doc["pr"]  | 0.0f;
+    state.progress          = doc["pr"]   | 0.0f;
+    state.elapsed_sec       = doc["et"]   | 0U;
+    state.remaining_sec     = doc["rem"]  | 0U;
+    state.layer_cur         = doc["ly"]   | 0U;
+    state.layer_tot         = doc["lt"]   | 0U;
+    if (doc.containsKey("fan")) {
+        int f = doc["fan"].as<int>();
+        if (f < 0) f = 0;
+        if (f > 100) f = 100;
+        state.fan_pct = static_cast<int8_t>(f);
+    } else {
+        state.fan_pct = -1;
+    }
     state.live_velocity     = doc["v"]   | 0.0f;
     state.live_extruder_vel = doc["ev"]  | 0.0f;
     state.max_accel         = doc["a"]   | 0.0f;
@@ -167,6 +183,9 @@ void protocol_init(TelemetryState &state) {
     strncpy(state.print_state, "offline", sizeof(state.print_state) - 1);
     strncpy(state.klipper_state, "disconnected", sizeof(state.klipper_state) - 1);
     state.activity[0] = '\0';
+    state.filename[0] = '\0';
+    state.host_url[0] = '\0';
+    state.fan_pct = -1;
     state.req_backlight = -1;
     g_rx_len = 0;
     g_rx_overflow = false;
@@ -220,17 +239,18 @@ FrameKind protocol_feed_byte(
     return FrameKind::None;
 }
 
-size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, char *out, size_t out_size) {
-    char body[160];
+size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, uint32_t cfg_rev, char *out, size_t out_size) {
+    char body[192];
     int n = snprintf(
         body,
         sizeof(body),
-        "@K1R,{\"fw\":\"%s\",\"seq\":%lu,\"ok\":%lu,\"bad\":%lu,\"stale\":%u}",
+        "@K1R,{\"fw\":\"%s\",\"seq\":%lu,\"ok\":%lu,\"bad\":%lu,\"stale\":%u,\"cr\":%lu}",
         KNOMI_FW_VERSION,
         static_cast<unsigned long>(state.seq),
         static_cast<unsigned long>(state.ok_frames),
         static_cast<unsigned long>(state.bad_frames),
-        is_stale ? 1U : 0U
+        is_stale ? 1U : 0U,
+        static_cast<unsigned long>(cfg_rev)
     );
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) {
         return 0;

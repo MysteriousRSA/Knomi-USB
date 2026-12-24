@@ -26,6 +26,8 @@ This roadmap brings **Knomi-USB** to full feature parity with the stock BigTreeT
 - **Device Info screen:** Firmware version, Klipper/Kalico state, Studio URL, USB CRC counters, and LittleFS storage usage.
 - **Idle Screen Sleep:** Configurable backlight-off when idle and cool; wake-on-touch swallows the wake tap cleanly.
 
-## Phase 5 (`v0.9.0` -> `v1.0.0`) — Web UI Firmware Updater & Release Polish
+## Phase 5 (`v0.9.0` — Current) — Web UI `.bin` Firmware Updater & Polish
 - Browser `.bin` firmware updater in Config Studio (`:6969`) with ESP32-S3 header validation, clean serial handoff to `esptool`, live progress, and automatic reconnect (preserving `/gifs/` and `/config.json`).
-- Updated 240x240 interactive simulator in Config Studio and complete `v1.0.0` documentation.
+- Adaptive light/dark contrast palette, BTT-inspired circular `56×56` icon medallions, and strict bezel-safe `R <= 90 px` touch layout across every page and menu screen.
+- Updated 240×240 interactive simulator in Config Studio and `v0.9.0` documentation.
+- *Note: `v1.0.0` release tag held pending explicit user sign-off.*

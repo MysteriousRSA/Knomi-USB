@@ -19,15 +19,20 @@ import argparse
 import base64
 import errno
 import glob
+import importlib.util
 import json
 import logging
 import os
 import pathlib
+import re
 import select
+import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -54,11 +59,12 @@ LOG = logging.getLogger("knomi_usb_bridge")
 SUBSCRIPTION_SPEC: dict[str, Optional[list[str]]] = {
     "extruder": ["temperature", "target", "can_extrude"],
     "heater_bed": ["temperature", "target"],
-    "print_stats": ["state", "filament_used", "print_duration"],
+    "print_stats": ["state", "filename", "filament_used", "print_duration", "info"],
     "display_status": ["progress"],
     "virtual_sdcard": ["progress", "is_active"],
     "motion_report": ["live_velocity", "live_extruder_velocity"],
     "toolhead": ["max_accel"],
+    "fan": ["speed"],
     "webhooks": ["state"],
     "idle_timeout": ["state"],
     "gcode_macro _KNOMI_STATUS": None,
@@ -355,6 +361,45 @@ def resolve_printer_action(
     return None, "", f"UNKNOWN: {act[:12]}"
 
 
+def shorten_print_filename(raw_name: str, max_len: int = 20) -> str:
+    """Return a compact display-safe filename (basename without .gcode/.gco extension)."""
+    if not raw_name:
+        return ""
+    name = pathlib.PurePosixPath(str(raw_name).replace("\\", "/")).name.strip()
+    lower = name.lower()
+    for ext in (".gcode", ".gco", ".g"):
+        if lower.endswith(ext) and len(name) > len(ext):
+            name = name[: -len(ext)]
+            break
+    if len(name) > max_len:
+        return name[: max_len - 1] + "~"
+    return name
+
+
+def validate_esp32s3_firmware_bin(data: bytes) -> None:
+    """Verify uploaded bytes look like a valid ESP32-S3 application image for app0 (4.5 MB max)."""
+    if len(data) < 100_000:
+        raise ValueError(f"Firmware file too small ({len(data)} bytes); expected ESP32-S3 app .bin")
+    if len(data) > 4_718_592:
+        raise ValueError(f"Firmware file too large ({len(data)//1024} KB; max 4608 KB app0 partition)")
+    if data[0] != 0xE9:
+        raise ValueError(f"Invalid ESP32 image header (0x{data[0]:02X}; expected 0xE9)")
+
+
+def find_esptool_cmd() -> list[str]:
+    """Locate esptool executable on the Linux host for browser-triggered USB-C flashing."""
+    local_venv = pathlib.Path(__file__).resolve().parent / ".esptool-venv" / "bin" / "esptool"
+    if local_venv.is_file() and os.access(local_venv, os.X_OK):
+        return [str(local_venv)]
+    for cand in ("esptool", "esptool.py"):
+        found = shutil.which(cand)
+        if found:
+            return [found]
+    if importlib.util.find_spec("esptool") is not None:
+        return [sys.executable, "-m", "esptool"]
+    return []
+
+
 def build_telemetry_payload(
     status: dict[str, dict[str, Any]],
     seq: int,
@@ -362,6 +407,7 @@ def build_telemetry_payload(
     backlight: Optional[int] = None,
     chamber_obj: Optional[str] = None,
     caps_mask: int = 0,
+    host_url: Optional[str] = None,
 ) -> dict[str, Any]:
     extruder = status.get("extruder", {})
     bed = status.get("heater_bed", {})
@@ -416,8 +462,31 @@ def build_telemetry_payload(
             payload["ct"] = round(_safe_float(chm.get("temperature"), 0.0), 1)
             if "target" in chm:
                 payload["ctg"] = round(_safe_float(chm.get("target"), 0.0), 1)
+    if uds_connected and st in ("printing", "paused", "complete"):
+        fn = shorten_print_filename(str(print_stats.get("filename") or ""), max_len=20)
+        if fn:
+            payload["fn"] = fn
+        et = int(max(0.0, _safe_float(print_stats.get("print_duration"), 0.0)))
+        if et > 0:
+            payload["et"] = et
+            if st in ("printing", "paused") and progress >= 0.02 and et >= 10:
+                payload["rem"] = int(round(et * (1.0 - progress) / progress))
+        info = print_stats.get("info")
+        if isinstance(info, dict):
+            lt = int(_safe_float(info.get("total_layer"), 0.0))
+            ly = int(_safe_float(info.get("current_layer"), 0.0))
+            if lt > 0:
+                payload["ly"] = max(0, ly)
+                payload["lt"] = lt
+    if uds_connected and "fan" in status:
+        fan_obj = status.get("fan", {})
+        if isinstance(fan_obj, dict) and "speed" in fan_obj:
+            spd = max(0.0, min(1.0, _safe_float(fan_obj.get("speed"), 0.0)))
+            payload["fan"] = int(round(spd * 100.0))
     if uds_connected and caps_mask:
         payload["caps"] = int(caps_mask)
+    if host_url:
+        payload["host"] = str(host_url)[:31]
     if activity:
         payload["act"] = activity
     if backlight is not None:
@@ -904,6 +973,8 @@ class BridgeController:
         self.serial_lock = threading.RLock()
         self.last_heartbeat: Optional[dict[str, Any]] = None
         self.last_payload: Optional[dict[str, Any]] = None
+        self.is_flashing: bool = False
+        self._seen_cfg_rev: Optional[int] = None
         self._cached_config: Optional[dict[str, Any]] = None
         self._cached_gifs: Optional[dict[str, Any]] = None
         self._preview_payload: Optional[dict[str, Any]] = None
@@ -921,6 +992,19 @@ class BridgeController:
             "message": "",
             "error": "",
         }
+
+    def note_heartbeat(self, hb: dict[str, Any]) -> None:
+        self.last_heartbeat = hb
+        cr = hb.get("cr")
+        if cr is not None:
+            try:
+                cr_int = int(cr)
+            except (TypeError, ValueError):
+                cr_int = None
+            if cr_int is not None:
+                if self._seen_cfg_rev is not None and cr_int != self._seen_cfg_rev:
+                    self._cached_config = None
+                self._seen_cfg_rev = cr_int
 
     def get_capabilities(self) -> dict[str, Any]:
         return self.uds.get_capabilities(self.control_enabled)
@@ -1024,7 +1108,7 @@ class BridgeController:
                 for line in self.ser.read_lines():
                     hb = parse_prefixed_reply(line, "@K1R")
                     if hb:
-                        self.last_heartbeat = hb
+                        self.note_heartbeat(hb)
                         continue
                     act_req = parse_prefixed_reply(line, "@K1A")
                     if act_req:
@@ -1037,7 +1121,7 @@ class BridgeController:
                     for line in self.ser.read_lines():
                         hb = parse_prefixed_reply(line, "@K1R")
                         if hb:
-                            self.last_heartbeat = hb
+                            self.note_heartbeat(hb)
                             continue
                         act_req = parse_prefixed_reply(line, "@K1A")
                         if act_req:
@@ -1290,6 +1374,139 @@ class BridgeController:
         threading.Thread(target=_worker, name=f"knomi-restore-{jid}", daemon=True).start()
         return {"started": True, "job_id": jid, "files": [f.stem for f in gif_files], "total": total_bytes}
 
+    def start_flash_firmware(self, fw_bytes: bytes, filename: str = "firmware.bin") -> dict[str, Any]:
+        """Flash an ESP32-S3 app0 .bin at 0x10000 via esptool (preserves LittleFS /gifs/ and /config.json)."""
+        validate_esp32s3_firmware_bin(fw_bytes)
+        esptool_cmd = find_esptool_cmd()
+        if not esptool_cmd:
+            raise RuntimeError("esptool is not installed on this host (expected .esptool-venv/bin/esptool or esptool in PATH)")
+        if self.ser is None:
+            raise RuntimeError("Bridge is running in --dry-run mode (no serial device)")
+
+        total = len(fw_bytes)
+        with self._job_lock:
+            if self.upload_progress.get("busy"):
+                raise RuntimeError("Another upload, restore, or flash job is already running.")
+            self._job_seq += 1
+            jid = self._job_seq
+            self.upload_progress = {
+                "busy": True,
+                "state": "running",
+                "job_id": jid,
+                "slot": "firmware",
+                "done": 0,
+                "total": total,
+                "kbps": 0.0,
+                "message": f"Preparing to flash {filename} ({total/1024:.0f} KB)...",
+                "error": "",
+            }
+
+        def _worker() -> None:
+            tmp_path: Optional[str] = None
+            t0 = time.monotonic()
+            pct_re = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+            tail_lines: list[str] = []
+            try:
+                fd, tmp_path = tempfile.mkstemp(prefix="knomi_fw_", suffix=".bin")
+                with os.fdopen(fd, "wb") as f:
+                    f.write(fw_bytes)
+
+                with self.serial_lock:
+                    target_port = self.ser.active_port or self.ser._resolve_port()
+                    if not target_port:
+                        raise RuntimeError("KNOMI V2 USB serial port not found")
+                    self.is_flashing = True
+                    self.ser.close()
+
+                time.sleep(0.25)
+                cmd = [
+                    *esptool_cmd,
+                    "--chip", "esp32s3",
+                    "--port", target_port,
+                    "--baud", "460800",
+                    "write-flash",
+                    "--flash-mode", "dio",
+                    "--flash-size", "16MB",
+                    "0x10000", tmp_path,
+                ]
+                LOG.info("Starting Web UI firmware flash on %s: %s (%d B)", target_port, filename, total)
+                self.upload_progress["message"] = f"Flashing {filename} on {target_port}..."
+
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if line:
+                        tail_lines.append(line)
+                        if len(tail_lines) > 10:
+                            tail_lines.pop(0)
+                    m = pct_re.search(line)
+                    if m:
+                        pct = max(0.0, min(100.0, float(m.group(1))))
+                        done = int(round((pct / 100.0) * total))
+                        dt = max(0.1, time.monotonic() - t0)
+                        self.upload_progress = {
+                            "busy": True,
+                            "state": "running",
+                            "job_id": jid,
+                            "slot": "firmware",
+                            "done": done,
+                            "total": total,
+                            "kbps": round((done / 1024.0) / dt, 1),
+                            "message": f"Flashing {filename} ({pct:.0f}%)...",
+                            "error": "",
+                        }
+                rc = proc.wait(timeout=120)
+                if rc != 0:
+                    detail = tail_lines[-1] if tail_lines else f"exit code {rc}"
+                    raise RuntimeError(f"esptool failed ({rc}): {detail}")
+
+                self.invalidate_cache()
+                self.last_heartbeat = None
+                self._seen_cfg_rev = None
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "done",
+                    "job_id": jid,
+                    "slot": "firmware",
+                    "done": total,
+                    "total": total,
+                    "kbps": round((total / 1024.0) / max(0.1, time.monotonic() - t0), 1),
+                    "message": f"Flashed {filename}! Display rebooting & reconnecting...",
+                    "error": "",
+                }
+                LOG.info("Completed Web UI firmware flash of %s in %.1fs", filename, time.monotonic() - t0)
+            except Exception as exc:
+                LOG.warning("Web UI firmware flash failed: %s", exc)
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "error",
+                    "job_id": jid,
+                    "slot": "firmware",
+                    "done": 0,
+                    "total": total,
+                    "kbps": 0.0,
+                    "message": f"Flash failed: {exc}",
+                    "error": str(exc),
+                }
+            finally:
+                with self.serial_lock:
+                    self.is_flashing = False
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+
+        threading.Thread(target=_worker, name=f"knomi-flash-{jid}", daemon=True).start()
+        return {"started": True, "job_id": jid, "slot": "firmware", "total": total}
+
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -1352,11 +1569,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     ctrl = BridgeController(uds, ser, allow_control=not args.read_only)
 
     web_server = None
+    studio_host_url: Optional[str] = None
     if args.web_port > 0 and not args.dry_run:
         from knomi_studio import start_embedded_web_server
 
         web_server = start_embedded_web_server(ctrl, host=args.web_host, port=args.web_port)
         LOG.info("Embedded Knomi-USB Config Studio Web UI listening on http://%s:%d", args.web_host, args.web_port)
+        short_host = socket.gethostname().split(".")[0] or "localhost"
+        studio_host_url = f"{short_host}.local:{args.web_port}"
 
     active_period = 1.0 / max(args.hz, 0.5)
     idle_period = 1.0 / IDLE_TX_HZ
@@ -1375,12 +1595,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 break
 
             uds.ensure_connected(now)
-            if ser is not None:
+            if ser is not None and not ctrl.is_flashing:
                 with ctrl.serial_lock:
-                    opened = ser.ensure_open(now)
-                    if opened != was_serial_open:
-                        ctrl.invalidate_cache()
-                        was_serial_open = opened
+                    if not ctrl.is_flashing:
+                        opened = ser.ensure_open(now)
+                        if opened != was_serial_open:
+                            ctrl.invalidate_cache()
+                            was_serial_open = opened
 
             wait_s = max(0.0, min(0.05, next_tx - now))
             uds_changed = False
@@ -1389,18 +1610,22 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 time.sleep(wait_s)
 
-            if ser is not None:
+            if ser is not None and not ctrl.is_flashing:
                 with ctrl.serial_lock:
-                    if ser.is_open:
+                    if not ctrl.is_flashing and ser.is_open:
                         for rx_line in ser.read_lines():
                             hb = parse_prefixed_reply(rx_line, "@K1R")
                             if hb:
-                                ctrl.last_heartbeat = hb
+                                ctrl.note_heartbeat(hb)
                                 LOG.debug("KNOMI heartbeat: %s", rx_line)
                                 continue
                             act_req = parse_prefixed_reply(rx_line, "@K1A")
                             if act_req:
                                 ctrl.handle_device_action_async(act_req)
+
+            if ctrl.is_flashing:
+                next_tx = now + 0.1
+                continue
 
             now = time.monotonic()
             # Trigger immediate TX if preview or state/target changed while throttled
@@ -1409,6 +1634,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 candidate = preview
             else:
                 caps = ctrl.get_capabilities()
+                send_host = studio_host_url if (studio_host_url and ((seq + 1) <= 3 or (seq + 1) % 5 == 0)) else None
                 candidate = build_telemetry_payload(
                     uds.status,
                     seq=seq + 1,
@@ -1416,6 +1642,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     backlight=args.backlight,
                     chamber_obj=uds.chamber_object,
                     caps_mask=caps["mask"],
+                    host_url=send_host,
                 )
             sig = (
                 candidate.get("st"),

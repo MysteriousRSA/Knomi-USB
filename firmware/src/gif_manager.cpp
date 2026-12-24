@@ -127,6 +127,30 @@ void gif_manager_upload_progress(uint32_t &done, uint32_t &total, char *slot_out
     }
 }
 
+void gif_manager_storage_stats(uint32_t &used_kb, uint32_t &total_kb, uint16_t &file_count) {
+    used_kb = 0;
+    total_kb = 0;
+    file_count = 0;
+    if (!g_fs_ready) return;
+    used_kb = static_cast<uint32_t>(LittleFS.usedBytes() / 1024U);
+    total_kb = static_cast<uint32_t>(LittleFS.totalBytes() / 1024U);
+    File dir = LittleFS.open(GIF_DIR);
+    if (dir && dir.isDirectory()) {
+        File entry = dir.openNextFile();
+        while (entry) {
+            if (!entry.isDirectory()) {
+                const char *nm = entry.name();
+                if (nm && strstr(nm, ".gif") != nullptr) {
+                    file_count++;
+                }
+            }
+            entry.close();
+            entry = dir.openNextFile();
+        }
+        dir.close();
+    }
+}
+
 bool gif_manager_has_slot(const char *slot) {
     if (!g_fs_ready || !is_valid_slot_name(slot)) return false;
     char path[48];

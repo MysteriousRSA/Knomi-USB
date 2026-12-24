@@ -35,13 +35,13 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
     format_hex_color(cfg.bed_hex, c_bed, sizeof(c_bed));
     format_hex_color(cfg.bg_hex, c_bg, sizeof(c_bg));
 
-    char body[480];
+    char body[512];
     int n = snprintf(
         body,
         sizeof(body),
         "@K1CR,{\"op\":\"%s\",\"ok\":%u,\"accent\":\"%s\",\"value\":\"%s\",\"bed\":\"%s\",\"bg\":\"%s\","
         "\"brightness\":%u,\"stale_brightness\":%u,\"rotation\":%u,\"default_page\":%u,"
-        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s,"
+        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s,\"sleep_min\":%u,"
         "\"presets\":{\"pla\":[%u,%u],\"petg\":[%u,%u],\"abs\":[%u,%u]}}",
         op,
         ok ? 1U : 0U,
@@ -56,6 +56,7 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         cfg.use_gifs ? "true" : "false",
         cfg.print_gif ? "true" : "false",
         cfg.gif_temps ? "true" : "false",
+        static_cast<unsigned>(cfg.sleep_min),
         static_cast<unsigned>(cfg.pla_noz),
         static_cast<unsigned>(cfg.pla_bed),
         static_cast<unsigned>(cfg.petg_noz),
@@ -110,6 +111,12 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
     if (obj.containsKey("use_gifs"))  cfg.use_gifs  = obj["use_gifs"].as<bool>();
     if (obj.containsKey("print_gif")) cfg.print_gif = obj["print_gif"].as<bool>();
     if (obj.containsKey("gif_temps")) cfg.gif_temps = obj["gif_temps"].as<bool>();
+    if (obj.containsKey("sleep_min")) {
+        int v = obj["sleep_min"].as<int>();
+        if (v < 0) v = 0;
+        if (v > 120) v = 120;
+        cfg.sleep_min = static_cast<uint8_t>(v);
+    }
 
     if (obj.containsKey("presets") && obj["presets"].is<JsonObject>()) {
         JsonObject pr = obj["presets"].as<JsonObject>();
@@ -148,6 +155,7 @@ void device_config_defaults(DeviceConfig &cfg) {
     cfg.petg_bed         = 80;
     cfg.abs_noz          = 255;
     cfg.abs_bed          = 105;
+    cfg.sleep_min        = 0;
 }
 
 bool device_config_load(DeviceConfig &cfg) {
@@ -191,6 +199,7 @@ bool device_config_save(const DeviceConfig &cfg) {
     doc["use_gifs"]         = cfg.use_gifs;
     doc["print_gif"]        = cfg.print_gif;
     doc["gif_temps"]        = cfg.gif_temps;
+    doc["sleep_min"]        = cfg.sleep_min;
     JsonObject pr = doc.createNestedObject("presets");
     JsonArray pla = pr.createNestedArray("pla");
     pla.add(cfg.pla_noz); pla.add(cfg.pla_bed);

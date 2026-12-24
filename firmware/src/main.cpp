@@ -24,16 +24,36 @@ DeviceConfig   g_cfg;
 uint32_t g_last_ui_ms        = 0;
 uint32_t g_last_heartbeat_ms = 0;
 uint32_t g_fast_until_ms     = 0;
+uint32_t g_last_activity_ms  = 0;
+uint32_t g_cfg_rev           = 1;
 int8_t   g_override_bl       = -1;
 bool     g_was_stale         = true;
+bool     g_is_sleeping       = false;
 uint8_t  g_applied_rotation  = 0;
 uint32_t g_action_seq        = 0;
 
 char g_cmd_json[KNOMI_MAX_FRAME_LEN];
-char g_cmd_reply[540];
+char g_cmd_reply[560];
+
+void apply_hardware_config(bool is_stale) {
+    if (g_cfg.rotation != g_applied_rotation) {
+        display_set_rotation(g_cfg.rotation);
+        touch_hal_set_rotation(g_cfg.rotation);
+        g_applied_rotation = g_cfg.rotation;
+    }
+    if (g_is_sleeping) {
+        display_set_backlight(0);
+        return;
+    }
+    const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
+        ? g_override_bl
+        : static_cast<int8_t>(g_cfg.brightness);
+    display_set_backlight(is_stale ? static_cast<int8_t>(g_cfg.stale_brightness) : live_bl);
+}
 
 void on_ui_action(const char *act, const char *extra_json) {
     const uint32_t now = millis();
+    g_last_activity_ms = now;
     if (!g_state.has_data || g_was_stale) {
         ui_show_toast("NO USB LINK", false, now);
         return;
@@ -46,16 +66,22 @@ void on_ui_action(const char *act, const char *extra_json) {
     }
 }
 
-void apply_hardware_config(bool is_stale) {
-    if (g_cfg.rotation != g_applied_rotation) {
-        display_set_rotation(g_cfg.rotation);
-        touch_hal_set_rotation(g_cfg.rotation);
-        g_applied_rotation = g_cfg.rotation;
+void on_ui_config_changed(bool reboot_requested) {
+    g_last_activity_ms = millis();
+    g_is_sleeping = false;
+    g_override_bl = -1;
+    device_config_save(g_cfg);
+    g_cfg_rev++;
+    if (reboot_requested) {
+        ui_show_toast("REBOOTING...", true, millis());
+        lv_timer_handler();
+        Serial.flush();
+        delay(120);
+        ESP.restart();
+        return;
     }
-    const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
-        ? g_override_bl
-        : static_cast<int8_t>(g_cfg.brightness);
-    display_set_backlight(is_stale ? static_cast<int8_t>(g_cfg.stale_brightness) : live_bl);
+    ui_apply_config(g_cfg);
+    apply_hardware_config(g_was_stale);
 }
 
 }  // namespace
@@ -77,9 +103,11 @@ void setup() {
 
     touch_hal_init();
     touch_hal_set_rotation(g_cfg.rotation);
-    ui_init(g_cfg);
+    ui_init(&g_cfg);
     ui_set_action_callback(on_ui_action);
+    ui_set_config_callback(on_ui_config_changed);
     touch_hal_register_lvgl();
+    g_last_activity_ms = millis();
 
     // Hardware task watchdog for unattended 24/7 printer operation
     esp_task_wdt_init(WDT_TIMEOUT_SEC, true);
@@ -113,6 +141,8 @@ void loop() {
             g_override_bl = g_state.req_backlight;
         } else if (kind == FrameKind::GifCommand) {
             g_fast_until_ms = now + FAST_BURST_MS;
+            g_last_activity_ms = now;
+            g_is_sleeping = false;
             // Keep link fresh while host is actively sending GIF chunks so STALE never triggers mid-upload
             if (g_state.has_data) {
                 g_state.last_rx_ms = now;
@@ -127,6 +157,8 @@ void loop() {
             }
         } else if (kind == FrameKind::ConfigCommand) {
             g_fast_until_ms = now + FAST_BURST_MS;
+            g_last_activity_ms = now;
+            g_is_sleeping = false;
             bool changed = false;
             bool reboot_requested = false;
             const uint8_t prev_default_page = g_cfg.default_page;
@@ -136,6 +168,7 @@ void loop() {
             device_config_handle_command(g_cmd_json, g_cfg, changed, reboot_requested, g_cmd_reply, sizeof(g_cmd_reply));
             if (changed && !reboot_requested) {
                 g_override_bl = -1;
+                g_cfg_rev++;
                 if (g_cfg.default_page != prev_default_page) {
                     ui_set_page(g_cfg.default_page);
                 }
@@ -161,26 +194,60 @@ void loop() {
         }
     }
 
-    const TouchAction act = touch_hal_poll(now);
-    if (ui_is_menu_open()) {
-        if (act == TouchAction::SwipeDown) {
-            ui_menu_back();
-            force_ui = true;
-        }
-    } else {
-        if (act == TouchAction::SwipeUp) {
-            ui_open_menu(g_state, g_cfg);
-            force_ui = true;
-        } else if (act == TouchAction::SwipeLeft || act == TouchAction::Tap) {
-            ui_next_page(1);
-            force_ui = true;
-        } else if (act == TouchAction::SwipeRight) {
-            ui_next_page(-1);
+    const bool uploading = gif_manager_is_uploading();
+    const bool printer_busy = uploading ||
+        (strcmp(g_state.print_state, "printing") == 0) ||
+        (strcmp(g_state.print_state, "paused") == 0) ||
+        (g_state.activity[0] != '\0') ||
+        (g_state.nozzle_target > 0.5f) ||
+        (g_state.bed_target > 0.5f) ||
+        (g_state.chamber_target > 0.5f);
+
+    if (printer_busy) {
+        g_last_activity_ms = now;
+        if (g_is_sleeping) {
+            g_is_sleeping = false;
             force_ui = true;
         }
     }
 
-    const bool uploading = gif_manager_is_uploading();
+    const TouchAction act = touch_hal_poll(now);
+    if (g_is_sleeping) {
+        if (touch_hal_is_touched() || act != TouchAction::None) {
+            g_is_sleeping = false;
+            g_last_activity_ms = now;
+            touch_hal_suppress_until(now + 350);
+            force_ui = true;
+        }
+    } else if (act != TouchAction::None) {
+        g_last_activity_ms = now;
+        if (ui_is_menu_open()) {
+            if (act == TouchAction::SwipeDown) {
+                ui_menu_back();
+                force_ui = true;
+            }
+        } else {
+            if (act == TouchAction::SwipeUp) {
+                ui_open_menu(g_state, g_cfg);
+                force_ui = true;
+            } else if (act == TouchAction::SwipeLeft || act == TouchAction::Tap) {
+                ui_next_page(1);
+                force_ui = true;
+            } else if (act == TouchAction::SwipeRight) {
+                ui_next_page(-1);
+                force_ui = true;
+            }
+        }
+    } else if (touch_hal_is_touched()) {
+        g_last_activity_ms = now;
+    }
+
+    if (!g_is_sleeping && g_cfg.sleep_min > 0 && !printer_busy &&
+        (now - g_last_activity_ms) >= (static_cast<uint32_t>(g_cfg.sleep_min) * 60000UL)) {
+        g_is_sleeping = true;
+        force_ui = true;
+    }
+
     const bool is_stale = (!uploading) && ((!g_state.has_data) || ((now - g_state.last_rx_ms) > KNOMI_STALE_TIMEOUT_MS));
 
     if (is_stale != g_was_stale || got_frame || force_ui) {
@@ -195,8 +262,8 @@ void loop() {
 
     if ((now - g_last_heartbeat_ms) >= HEARTBEAT_MS) {
         g_last_heartbeat_ms = now;
-        char hb[192];
-        const size_t n = protocol_format_heartbeat(g_state, is_stale, hb, sizeof(hb));
+        char hb[224];
+        const size_t n = protocol_format_heartbeat(g_state, is_stale, g_cfg_rev, hb, sizeof(hb));
         if (n > 0) {
             Serial.write(reinterpret_cast<const uint8_t *>(hb), n);
         }

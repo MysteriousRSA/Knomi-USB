@@ -117,6 +117,11 @@ struct TempDialUI {
 
 TempDialUI g_p1_dial;
 TempDialUI g_ov_dial;
+uint32_t   g_p1_dial_key = 0xFFFFFFFFU;
+uint32_t   g_ov_dial_key = 0xFFFFFFFFU;
+uint32_t   g_p2_ext_key  = 0xFFFFFFFFU;
+uint32_t   g_p3_move_key = 0xFFFFFFFFU;
+uint32_t   g_ov_prt_key  = 0xFFFFFFFFU;
 
 // --- Carousel Page 2: AB-1 Extrude ---
 lv_obj_t *g_p2_layer     = nullptr;
@@ -458,13 +463,25 @@ int16_t heater_live_target(HeaterSel sel) {
 
 // --- Shared AB-1 Full-Face Circular Temp Dial Builder & Refresh ---
 
-void refresh_temp_dial(TempDialUI &d) {
+void refresh_temp_dial(TempDialUI &d, bool force = true) {
     if (!d.tgt_lbl) return;
     if (!d.dirty) {
         d.pending = heater_live_target(d.heater);
     }
 
     const bool has_chm = (g_state_cache.caps & KNOMI_CAP_CHAMBER_HEATER) != 0;
+    const int cur_t = static_cast<int>(lroundf(heater_current_temp(d.heater)));
+    const uint32_t key =
+        (static_cast<uint32_t>(d.heater) & 0x3U) |
+        ((static_cast<uint32_t>(d.pending) & 0x3FFU) << 2) |
+        ((d.dirty ? 1U : 0U) << 12) |
+        ((has_chm ? 1U : 0U) << 13) |
+        ((static_cast<uint32_t>(cur_t) & 0x3FFU) << 14) |
+        ((static_cast<uint32_t>(g_state_cache.caps) & 0xFFU) << 24);
+    uint32_t &last_key = (&d == &g_ov_dial) ? (g_ov_dial_key) : (g_p1_dial_key);
+    if (!force && last_key == key) return;
+    last_key = key;
+
     set_hidden(d.tab_chm, !has_chm);
     if (has_chm) {
         lv_obj_set_size(d.tab_bg, 114, 22);
@@ -714,7 +731,16 @@ void build_temp_dial(lv_obj_t *parent, TempDialUI &d) {
 
 // --- Dynamic Refresh Helpers ---
 
-void refresh_p2_extrude() {
+void refresh_p2_extrude(bool force = true) {
+    const int noz_t = static_cast<int>(lroundf(g_state_cache.nozzle_temp));
+    const uint32_t key =
+        (static_cast<uint32_t>(g_ext_dist) & 0x7FU) |
+        ((static_cast<uint32_t>(noz_t) & 0x3FFU) << 7) |
+        ((static_cast<uint32_t>(g_state_cache.caps) & 0xFFU) << 17) |
+        ((g_stale_cache ? 1U : 0U) << 25);
+    if (!force && g_p2_ext_key == key) return;
+    g_p2_ext_key = key;
+
     if (g_ext_dist == 10)      { g_ext_left_val = 25; g_ext_right_val = 50; }
     else if (g_ext_dist == 50) { g_ext_left_val = 10; g_ext_right_val = 25; }
     else                       { g_ext_left_val = 10; g_ext_right_val = 50; }
@@ -756,7 +782,13 @@ void refresh_p2_extrude() {
     set_hidden(g_ext_load,   (g_state_cache.caps & KNOMI_CAP_LOAD_MACRO) == 0);
 }
 
-void refresh_p3_move() {
+void refresh_p3_move(bool force = true) {
+    const uint32_t key =
+        (static_cast<uint32_t>(g_state_cache.caps) & 0xFFFFU) |
+        ((static_cast<uint32_t>(g_p3_pressed + 2) & 0xFU) << 16);
+    if (!force && g_p3_move_key == key) return;
+    g_p3_move_key = key;
+
     const bool has_qgl   = (g_state_cache.caps & KNOMI_CAP_QGL) != 0;
     const bool has_ztilt = (g_state_cache.caps & KNOMI_CAP_ZTILT) != 0;
     const bool has_mesh  = (g_state_cache.caps & KNOMI_CAP_BED_MESH) != 0;
@@ -805,8 +837,21 @@ void refresh_p4_settings() {
     }
 }
 
-void refresh_ov_print() {
+void refresh_ov_print(bool force = true) {
     const bool paused = (strcmp(g_state_cache.print_state, "paused") == 0);
+    const int pct = static_cast<int>(lroundf(g_state_cache.progress * 100.0f));
+    const uint32_t rem_m = g_state_cache.remaining_sec / 60U;
+    const uint32_t el_m  = g_state_cache.elapsed_sec / 60U;
+    const int noz_t = static_cast<int>(lroundf(g_state_cache.nozzle_temp));
+    const uint32_t key =
+        (paused ? 1U : 0U) |
+        ((static_cast<uint32_t>(pct) & 0x7FU) << 1) |
+        ((rem_m & 0x3FFU) << 8) |
+        ((el_m & 0xFFU) << 18) |
+        ((static_cast<uint32_t>(noz_t) & 0x3FU) << 26);
+    if (!force && g_ov_prt_key == key) return;
+    g_ov_prt_key = key;
+
     if (g_ov_prt_arc) {
         lv_obj_set_style_arc_color(g_ov_prt_arc, g_col_accent_dk, LV_PART_MAIN);
         lv_obj_set_style_arc_color(g_ov_prt_arc, paused ? g_col_warn : g_col_accent, LV_PART_INDICATOR);
@@ -1316,11 +1361,11 @@ void ui_menu_update(uint8_t active_page, const TelemetryState &state, const Devi
     g_cfg_cache = cfg;
     g_stale_cache = is_stale;
 
-    if (g_overlay == Overlay::PrintControl) refresh_ov_print();
-    else if (g_overlay == Overlay::TempDial) refresh_temp_dial(g_ov_dial);
+    if (g_overlay == Overlay::PrintControl) refresh_ov_print(false);
+    else if (g_overlay == Overlay::TempDial) refresh_temp_dial(g_ov_dial, false);
     else if (g_overlay == Overlay::Info) refresh_ov_info(false);
 
-    if (active_page == 1) refresh_temp_dial(g_p1_dial);
-    else if (active_page == 2) refresh_p2_extrude();
-    else if (active_page == 3) refresh_p3_move();
+    if (active_page == 1) refresh_temp_dial(g_p1_dial, false);
+    else if (active_page == 2) refresh_p2_extrude(false);
+    else if (active_page == 3) refresh_p3_move(false);
 }

@@ -5,7 +5,7 @@
 #define BOOT_PIN         0
 
 // I2C0 (CST816S touch, LIS2DW12 IMU, U6 header)
-#define I2C0_SPEED       100000
+#define I2C0_SPEED       400000
 #define I2C0_SCL_PIN     1
 #define I2C0_SDA_PIN     2
 

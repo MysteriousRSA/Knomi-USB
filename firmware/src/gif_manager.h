@@ -12,8 +12,9 @@ bool gif_manager_is_uploading();
 void gif_manager_upload_progress(uint32_t &done, uint32_t &total, char *slot_out, size_t slot_out_size);
 void gif_manager_storage_stats(uint32_t &used_kb, uint32_t &total_kb, uint16_t &file_count);
 
-// Returns true if `/gifs/<slot>.gif` exists on flash.
+// Returns true if `/gifs/<slot>.gif` exists on flash (pure RAM cache lookup, zero flash I/O).
 bool gif_manager_has_slot(const char *slot);
+void gif_manager_refresh_cache();
 
 // Loads `/gifs/<slot>.gif` into OPI PSRAM (reusing current buffer if already loaded).
 // Returns pointer to a valid `lv_img_dsc_t` for `lv_gif_set_src()`, or nullptr if absent/error.

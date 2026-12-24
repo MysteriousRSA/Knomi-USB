@@ -264,6 +264,7 @@ void device_config_handle_command(
             if (LittleFS.exists(CONFIG_PATH)) {
                 LittleFS.remove(CONFIG_PATH);
             }
+            gif_manager_refresh_cache();
         }
         device_config_defaults(cfg);
         device_config_save(cfg);

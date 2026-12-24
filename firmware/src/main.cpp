@@ -284,6 +284,6 @@ void loop() {
     if (Serial.available() > 0 || static_cast<int32_t>(g_fast_until_ms - now) > 0) {
         yield();
     } else {
-        delay(5);
+        delay(1);
     }
 }

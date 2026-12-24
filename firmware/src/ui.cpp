@@ -656,11 +656,15 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
     }
 
     if (view == AutoView::Printing) {
-        lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        static bool s_prt_styled = false;
+        if (view_changed || !s_prt_styled) {
+            lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_MAIN);
+            lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+            s_prt_styled = true;
+        }
         set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
 
         if (state.filename[0] != '\0') {
@@ -723,17 +727,20 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
 
         const lv_color_t heat_col = nozzle ? g_col_accent : g_col_bed;
         const lv_color_t heat_dk  = nozzle ? g_col_accent_dk : g_col_bed_dk;
-        lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_color(g_p0_arc, heat_dk, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, heat_col, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        static int8_t s_last_heat_noz = -1;
+        if (view_changed || s_last_heat_noz != (nozzle ? 1 : 0)) {
+            lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_MAIN);
+            lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_color(g_p0_arc, heat_dk, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, heat_col, LV_PART_INDICATOR);
+            lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+            lv_img_set_src(g_heat_icon, nozzle ? &ui_ico_nozzle_24 : &ui_ico_bed_24);
+            recolor_img(g_heat_icon, heat_col);
+            lv_obj_set_style_bg_color(g_heat_bar, heat_dk, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(g_heat_bar, heat_col, LV_PART_INDICATOR);
+            s_last_heat_noz = nozzle ? 1 : 0;
+        }
         set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(ratio * 1000.0f)));
-
-        lv_img_set_src(g_heat_icon, nozzle ? &ui_ico_nozzle_24 : &ui_ico_bed_24);
-        recolor_img(g_heat_icon, heat_col);
-        lv_obj_set_style_bg_color(g_heat_bar, heat_dk, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(g_heat_bar, heat_col, LV_PART_INDICATOR);
         set_bar_if_changed(g_heat_bar, static_cast<int32_t>(lroundf(ratio * 100.0f)));
 
         snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", actual);
@@ -757,42 +764,46 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
     const bool is_probing = (!is_stale && state.has_data && strcmp(state.activity, "probing") == 0);
     const bool is_qgling  = (!is_stale && state.has_data && strcmp(state.activity, "qgling") == 0);
 
-    // Crisp thin AB-1 outer ring
-    lv_obj_set_style_arc_width(g_p0_arc, 4, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(g_p0_arc, 4, LV_PART_INDICATOR);
-
-    if (is_stale || !state.has_data) {
-        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER_DK, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_70, LV_PART_INDICATOR);
-        set_arc_if_changed(g_p0_arc, 1000);
-    } else if (is_err) {
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, COL_ERROR, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-        set_arc_if_changed(g_p0_arc, 1000);
-    } else if (is_done) {
-        lv_obj_set_style_arc_color(g_p0_arc, COL_COMPLETE_DK, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, COL_COMPLETE, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-        set_arc_if_changed(g_p0_arc, 1000);
-    } else if (is_paused) {
-        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER_DK, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-        set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
-    } else if (is_probing || is_qgling) {
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_bed_dk, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_bed, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-        set_arc_if_changed(g_p0_arc, 1000);
-    } else {
+    // Crisp thin AB-1 outer ring (only restyle when mode or quantized opacity changes)
+    static uint8_t s_ring_mode = 255;
+    static lv_opa_t s_ring_opa = 255;
+    const uint8_t ring_mode = (is_stale || !state.has_data) ? 1 : (is_err ? 2 : (is_done ? 3 : (is_paused ? 4 : ((is_probing || is_qgling) ? 5 : 0))));
+    lv_opa_t want_opa = LV_OPA_COVER;
+    if (ring_mode == 1) want_opa = LV_OPA_70;
+    else if (ring_mode == 0) {
         const float pulse = 0.78f + 0.22f * sinf(static_cast<float>(now_ms) * 0.0022f);
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(g_p0_arc, static_cast<lv_opa_t>(lroundf(pulse * 255.0f)), LV_PART_INDICATOR);
-        set_arc_if_changed(g_p0_arc, 1000);
+        want_opa = static_cast<lv_opa_t>((static_cast<uint16_t>(lroundf(pulse * 255.0f)) / 8U) * 8U);
     }
+
+    if (view_changed || ring_mode != s_ring_mode || want_opa != s_ring_opa) {
+        if (view_changed || s_ring_mode == 255) {
+            lv_obj_set_style_arc_width(g_p0_arc, 4, LV_PART_MAIN);
+            lv_obj_set_style_arc_width(g_p0_arc, 4, LV_PART_INDICATOR);
+        }
+        if (ring_mode == 1) {
+            lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER_DK, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
+        } else if (ring_mode == 2) {
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, COL_ERROR, LV_PART_INDICATOR);
+        } else if (ring_mode == 3) {
+            lv_obj_set_style_arc_color(g_p0_arc, COL_COMPLETE_DK, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, COL_COMPLETE, LV_PART_INDICATOR);
+        } else if (ring_mode == 4) {
+            lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER_DK, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, COL_AMBER, LV_PART_INDICATOR);
+        } else if (ring_mode == 5) {
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_bed_dk, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_bed, LV_PART_INDICATOR);
+        } else {
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
+        }
+        lv_obj_set_style_arc_opa(g_p0_arc, want_opa, LV_PART_INDICATOR);
+        s_ring_mode = ring_mode;
+        s_ring_opa = want_opa;
+    }
+    set_arc_if_changed(g_p0_arc, (ring_mode == 4) ? static_cast<int32_t>(lroundf(state.progress * 1000.0f)) : 1000);
 
     // Pick crisp distinct eye bitmap + motion per state (no zoom distortion!)
     const lv_img_dsc_t *src_l = &ui_eye_standby_32x20;
@@ -858,27 +869,47 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         }
     }
 
+    static int16_t s_last_gx = 999, s_last_gyl = 999, s_last_gyr = 999;
+    static uint32_t s_last_glow_hex = 0xFFFFFFFFU, s_last_eye_hex = 0xFFFFFFFFU;
+    static lv_opa_t s_last_glow_opa = 255;
+
     if (src_l != g_eye_src_l) { lv_img_set_src(g_eye_l, src_l); g_eye_src_l = src_l; }
     if (src_r != g_eye_src_r) { lv_img_set_src(g_eye_r, src_r); g_eye_src_r = src_r; }
 
-    recolor_img(g_eye_glow_l, glow_col, glow_opa);
-    recolor_img(g_eye_glow_r, glow_col, glow_opa);
-    recolor_img(g_eye_l, eye_col, LV_OPA_COVER);
-    recolor_img(g_eye_r, eye_col, LV_OPA_COVER);
-
-    lv_obj_align(g_eye_glow_l, LV_ALIGN_CENTER, static_cast<int16_t>(-31 + gx), gy_l);
-    lv_obj_align(g_eye_glow_r, LV_ALIGN_CENTER, static_cast<int16_t>( 31 + gx), gy_r);
-    lv_obj_align(g_eye_l,      LV_ALIGN_CENTER, static_cast<int16_t>(-31 + gx), gy_l);
-    lv_obj_align(g_eye_r,      LV_ALIGN_CENTER, static_cast<int16_t>( 31 + gx), gy_r);
+    const uint32_t glow_hex = glow_col.full;
+    const uint32_t eye_hex  = eye_col.full;
+    if (view_changed || glow_hex != s_last_glow_hex || glow_opa != s_last_glow_opa) {
+        recolor_img(g_eye_glow_l, glow_col, glow_opa);
+        recolor_img(g_eye_glow_r, glow_col, glow_opa);
+        s_last_glow_hex = glow_hex;
+        s_last_glow_opa = glow_opa;
+    }
+    if (view_changed || eye_hex != s_last_eye_hex) {
+        recolor_img(g_eye_l, eye_col, LV_OPA_COVER);
+        recolor_img(g_eye_r, eye_col, LV_OPA_COVER);
+        s_last_eye_hex = eye_hex;
+    }
+    if (view_changed || gx != s_last_gx || gy_l != s_last_gyl || gy_r != s_last_gyr) {
+        lv_obj_align(g_eye_glow_l, LV_ALIGN_CENTER, static_cast<int16_t>(-31 + gx), gy_l);
+        lv_obj_align(g_eye_glow_r, LV_ALIGN_CENTER, static_cast<int16_t>( 31 + gx), gy_r);
+        lv_obj_align(g_eye_l,      LV_ALIGN_CENTER, static_cast<int16_t>(-31 + gx), gy_l);
+        lv_obj_align(g_eye_r,      LV_ALIGN_CENTER, static_cast<int16_t>( 31 + gx), gy_r);
+        s_last_gx = gx; s_last_gyl = gy_l; s_last_gyr = gy_r;
+    }
 
     // Show status label for non-idle states so plain Standby stays ultra-clean
     const bool plain_idle = (state.has_data && !is_stale && !is_err && !is_done && !is_paused &&
                              (state.activity[0] == '\0'));
     set_hidden(g_face_status, plain_idle);
     if (!plain_idle) {
+        static uint8_t s_st_col = 255;
+        const uint8_t st_col = is_stale ? 1 : (is_err ? 2 : (is_done ? 3 : 0));
         const char *lbl = friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf));
         set_label_if_changed(g_face_status, lbl);
-        lv_obj_set_style_text_color(g_face_status, is_stale ? g_col_warn_txt : (is_err ? g_col_err_txt : (is_done ? g_col_ok_txt : g_col_muted)), 0);
+        if (view_changed || st_col != s_st_col) {
+            lv_obj_set_style_text_color(g_face_status, is_stale ? g_col_warn_txt : (is_err ? g_col_err_txt : (is_done ? g_col_ok_txt : g_col_muted)), 0);
+            s_st_col = st_col;
+        }
     }
 
     if (!state.has_data) {
@@ -891,21 +922,38 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
         set_label_if_changed(g_face_temps, buf);
     }
-    lv_obj_set_style_text_opa(g_face_temps, is_stale ? LV_OPA_50 : LV_OPA_COVER, 0);
+    static uint8_t s_ft_stale = 255;
+    const uint8_t ft_stale = is_stale ? 1 : 0;
+    if (view_changed || ft_stale != s_ft_stale) {
+        lv_obj_set_style_text_opa(g_face_temps, is_stale ? LV_OPA_50 : LV_OPA_COVER, 0);
+        s_ft_stale = ft_stale;
+    }
 }
 
 void update_page5(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
     char buf[36];
-    const lv_opa_t opa = (is_stale || !state.has_data) ? LV_OPA_50 : LV_OPA_COVER;
+    static uint8_t s_p5_stale = 255;
+    static int8_t  s_p5_edir  = 2;
+    const uint8_t cur_stale = (is_stale || !state.has_data) ? 1 : 0;
+    const lv_opa_t opa = cur_stale ? LV_OPA_50 : LV_OPA_COVER;
 
     set_label_if_changed(g_p2_badge, friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf)));
-    lv_obj_set_style_bg_color(g_p2_badge_bg, is_stale ? COL_AMBER_DK : g_col_card_bg, 0);
-    lv_obj_set_style_border_color(g_p2_badge_bg, is_stale ? COL_AMBER : g_col_divider, 0);
-    lv_obj_set_style_text_color(g_p2_badge, is_stale ? g_col_warn_txt : g_col_text, 0);
-    lv_obj_set_style_arc_color(g_p2_arc, is_stale ? COL_AMBER : g_col_accent, LV_PART_INDICATOR);
+    if (cur_stale != s_p5_stale) {
+        lv_obj_set_style_bg_color(g_p2_badge_bg, is_stale ? COL_AMBER_DK : g_col_card_bg, 0);
+        lv_obj_set_style_border_color(g_p2_badge_bg, is_stale ? COL_AMBER : g_col_divider, 0);
+        lv_obj_set_style_text_color(g_p2_badge, is_stale ? g_col_warn_txt : g_col_text, 0);
+        lv_obj_set_style_arc_color(g_p2_arc, is_stale ? COL_AMBER : g_col_accent, LV_PART_INDICATOR);
+        lv_obj_set_style_text_opa(g_p2_noz_val, opa, 0);
+        lv_obj_set_style_text_opa(g_p2_bed_val, opa, 0);
+        lv_obj_set_style_text_opa(g_p2_spd_val, opa, 0);
+        lv_obj_set_style_text_opa(g_p2_ext_val, opa, 0);
+        lv_obj_set_style_text_opa(g_p2_acc, opa, 0);
+        lv_obj_set_style_text_color(g_p2_bottom, is_stale ? g_col_warn_txt : g_col_accent, 0);
+        s_p5_stale = cur_stale;
+    }
 
     if (!state.has_data) {
-        lv_arc_set_value(g_p2_arc, 0);
+        set_arc_if_changed(g_p2_arc, 0);
         set_label_if_changed(g_p2_bottom, "USB 115200");
         return;
     }
@@ -914,34 +962,34 @@ void update_page5(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
 
     snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", state.nozzle_temp);
     set_label_if_changed(g_p2_noz_val, buf);
-    lv_obj_set_style_text_opa(g_p2_noz_val, opa, 0);
     if (state.nozzle_target > 0.5f) snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", state.nozzle_target);
     else snprintf(buf, sizeof(buf), "OFF");
     set_label_if_changed(g_p2_noz_tgt, buf);
 
     snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", state.bed_temp);
     set_label_if_changed(g_p2_bed_val, buf);
-    lv_obj_set_style_text_opa(g_p2_bed_val, opa, 0);
     if (state.bed_target > 0.5f) snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", state.bed_target);
     else snprintf(buf, sizeof(buf), "OFF");
     set_label_if_changed(g_p2_bed_tgt, buf);
 
     snprintf(buf, sizeof(buf), "%.0f", fabsf(state.live_velocity));
     set_label_if_changed(g_p2_spd_val, buf);
-    lv_obj_set_style_text_opa(g_p2_spd_val, opa, 0);
 
+    int8_t edir = 0;
     if (state.live_extruder_vel > 0.05f) {
         snprintf(buf, sizeof(buf), "+%.1f", state.live_extruder_vel);
-        lv_obj_set_style_text_color(g_p2_ext_val, g_col_ok_txt, 0);
+        edir = 1;
     } else if (state.live_extruder_vel < -0.05f) {
         snprintf(buf, sizeof(buf), "%.1f", state.live_extruder_vel);
-        lv_obj_set_style_text_color(g_p2_ext_val, COL_RETRACT, 0);
+        edir = -1;
     } else {
         snprintf(buf, sizeof(buf), "0.0");
-        lv_obj_set_style_text_color(g_p2_ext_val, g_col_muted, 0);
+    }
+    if (edir != s_p5_edir) {
+        lv_obj_set_style_text_color(g_p2_ext_val, edir > 0 ? g_col_ok_txt : (edir < 0 ? COL_RETRACT : g_col_muted), 0);
+        s_p5_edir = edir;
     }
     set_label_if_changed(g_p2_ext_val, buf);
-    lv_obj_set_style_text_opa(g_p2_ext_val, opa, 0);
 
     if (state.has_chamber && state.fan_pct >= 0) {
         snprintf(buf, sizeof(buf), "CHM %.0f\xC2\xB0  FAN %d%%", state.chamber_temp, static_cast<int>(state.fan_pct));

@@ -16,6 +16,10 @@ namespace {
 constexpr const char *GIF_DIR = "/gifs";
 constexpr size_t MAX_GIF_BYTES = 2 * 1024 * 1024;  // 2 MB per GIF safety cap
 
+constexpr size_t MAX_CACHED_SLOTS = 16;
+char g_slot_cache[MAX_CACHED_SLOTS][24];
+size_t g_slot_cache_count = 0;
+
 bool g_fs_ready = false;
 uint8_t *g_psram_buf = nullptr;
 size_t g_psram_size = 0;
@@ -97,6 +101,31 @@ void make_slot_path(const char *slot, const char *ext, char *out, size_t out_siz
 
 }  // namespace
 
+void gif_manager_refresh_cache() {
+    g_slot_cache_count = 0;
+    if (!g_fs_ready) return;
+    File dir = LittleFS.open(GIF_DIR);
+    if (!dir || !dir.isDirectory()) return;
+    File entry = dir.openNextFile();
+    while (entry && g_slot_cache_count < MAX_CACHED_SLOTS) {
+        if (!entry.isDirectory()) {
+            const char *full = entry.name();
+            const char *slash = strrchr(full, '/');
+            const char *base = slash ? (slash + 1) : full;
+            const size_t blen = strlen(base);
+            if (blen > 4 && strcmp(base + blen - 4, ".gif") == 0) {
+                const size_t copy_len = (blen - 4 < 23) ? (blen - 4) : 23;
+                memcpy(g_slot_cache[g_slot_cache_count], base, copy_len);
+                g_slot_cache[g_slot_cache_count][copy_len] = '\0';
+                g_slot_cache_count++;
+            }
+        }
+        entry.close();
+        entry = dir.openNextFile();
+    }
+    dir.close();
+}
+
 bool gif_manager_init() {
     // Mount the existing 6.875 MB "spiffs" partition from spiffs_16MB.csv as LittleFS
     if (!LittleFS.begin(true, "/littlefs", 10, "spiffs")) {
@@ -107,6 +136,7 @@ bool gif_manager_init() {
         LittleFS.mkdir(GIF_DIR);
     }
     g_fs_ready = true;
+    gif_manager_refresh_cache();
     return true;
 }
 
@@ -153,9 +183,10 @@ void gif_manager_storage_stats(uint32_t &used_kb, uint32_t &total_kb, uint16_t &
 
 bool gif_manager_has_slot(const char *slot) {
     if (!g_fs_ready || !is_valid_slot_name(slot)) return false;
-    char path[48];
-    make_slot_path(slot, "gif", path, sizeof(path));
-    return LittleFS.exists(path);
+    for (size_t i = 0; i < g_slot_cache_count; ++i) {
+        if (strcmp(g_slot_cache[i], slot) == 0) return true;
+    }
+    return false;
 }
 
 void gif_manager_unload() {
@@ -294,6 +325,7 @@ void gif_manager_handle_command(const char *json_str, char *reply_out, size_t re
         char path[48];
         make_slot_path(slot, "gif", path, sizeof(path));
         bool removed = !LittleFS.exists(path) || LittleFS.remove(path);
+        gif_manager_refresh_cache();
         g_revision++;
         char body[128];
         snprintf(body, sizeof(body), "{\"op\":\"del\",\"ok\":%u,\"n\":\"%s\"}", removed ? 1U : 0U, slot);
@@ -441,6 +473,7 @@ void gif_manager_handle_command(const char *json_str, char *reply_out, size_t re
             return;
         }
 
+        gif_manager_refresh_cache();
         g_revision++;
         char body[160];
         snprintf(

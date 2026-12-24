@@ -11,6 +11,7 @@ enum class TouchAction : uint8_t {
 };
 
 bool touch_hal_init();
+void touch_hal_set_rotation(uint8_t rot);  // 0..3 matching GC9A01 rotation
 TouchAction touch_hal_poll(uint32_t now_ms);
 
 #endif  // TOUCH_HAL_H

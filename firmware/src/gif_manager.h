@@ -8,6 +8,7 @@
 // Initializes LittleFS on the 6.875 MB "spiffs" partition (formats on first boot if needed).
 bool gif_manager_init();
 bool gif_manager_ready();
+bool gif_manager_is_uploading();
 
 // Returns true if `/gifs/<slot>.gif` exists on flash.
 bool gif_manager_has_slot(const char *slot);

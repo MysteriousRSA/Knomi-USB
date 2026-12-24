@@ -16,6 +16,7 @@ ExecStart=/usr/bin/python3 /home/riccorbypro/knomi-usb/knomi_usb_bridge.py \
     --web-port 6969
 Restart=always
 RestartSec=2
+TimeoutStopSec=5
 
 [Install]
 WantedBy=multi-user.target

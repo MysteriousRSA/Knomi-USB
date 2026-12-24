@@ -78,7 +78,9 @@ lv_obj_t *g_gif_group      = nullptr;
 lv_obj_t *g_gif_obj        = nullptr;
 lv_obj_t *g_gif_stale_bg   = nullptr;
 lv_obj_t *g_gif_stale_lbl  = nullptr;
+lv_obj_t *g_gif_temps_lbl  = nullptr;
 char      g_active_gif[24] = "";
+bool      g_gif_was_stale  = false;
 
 // --- Page 1: KNOMI Temp Cards ---
 lv_obj_t *g_p1_arc       = nullptr;
@@ -164,8 +166,29 @@ lv_obj_t *make_vbar(lv_obj_t *parent, int16_t w, int16_t h, int16_t x, int16_t y
 
 void set_hidden(lv_obj_t *obj, bool hidden) {
     if (!obj) return;
+    const bool is_hidden = lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    if (hidden == is_hidden) return;
     if (hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+void set_label_if_changed(lv_obj_t *lbl, const char *txt) {
+    if (!lbl || !txt) return;
+    const char *cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, txt) == 0) return;
+    lv_label_set_text(lbl, txt);
+}
+
+void set_arc_if_changed(lv_obj_t *arc, int32_t val) {
+    if (!arc) return;
+    if (lv_arc_get_value(arc) == val) return;
+    lv_arc_set_value(arc, val);
+}
+
+void set_bar_if_changed(lv_obj_t *bar, int32_t val) {
+    if (!bar) return;
+    if (lv_bar_get_value(bar) == val) return;
+    lv_bar_set_value(bar, val, LV_ANIM_OFF);
 }
 
 void refresh_page_visibility() {
@@ -218,7 +241,7 @@ bool is_heating_bed(const TelemetryState &s) {
 
 // Resolves which installed LittleFS GIF slot (if any) matches the current printer state
 const char *resolve_gif_slot(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale) {
-    if (!cfg.use_gifs || !gif_manager_ready()) {
+    if (!cfg.use_gifs || !gif_manager_ready() || gif_manager_is_uploading()) {
         return nullptr;
     }
     if (!state.has_data) {
@@ -294,10 +317,10 @@ bool ensure_gif_playing(const char *slot) {
     g_gif_obj = lv_gif_create(g_gif_group);
     lv_gif_set_src(g_gif_obj, dsc);
     lv_obj_center(g_gif_obj);
-    // Keep stale overlay badge above the GIF
-    if (g_gif_stale_bg) {
-        lv_obj_move_foreground(g_gif_stale_bg);
-    }
+    g_gif_was_stale = false;
+    // Keep overlays above the GIF
+    if (g_gif_stale_bg)  lv_obj_move_foreground(g_gif_stale_bg);
+    if (g_gif_temps_lbl) lv_obj_move_foreground(g_gif_temps_lbl);
 
     strncpy(g_active_gif, slot, sizeof(g_active_gif) - 1);
     g_active_gif[sizeof(g_active_gif) - 1] = '\0';
@@ -415,6 +438,9 @@ void build_page0(lv_obj_t *scr) {
     lv_obj_clear_flag(g_gif_stale_bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     g_gif_stale_lbl = make_label(g_gif_stale_bg, &lv_font_montserrat_12, COL_AMBER, LV_ALIGN_CENTER, 0, 0, "NO LINK");
     set_hidden(g_gif_stale_bg, true);
+
+    g_gif_temps_lbl = make_label(g_gif_group, &lv_font_montserrat_14, COL_MUTED, LV_ALIGN_BOTTOM_MID, 0, -24, "");
+    set_hidden(g_gif_temps_lbl, true);
 }
 
 void build_page1(lv_obj_t *scr) {
@@ -545,21 +571,25 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
 
     if (view == AutoView::Gif) {
         if (strcmp(state.print_state, "printing") == 0) {
-            // Subtle progress ring around printing.gif
-            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
-            lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
-            lv_obj_set_style_arc_opa(g_p0_arc, is_stale ? LV_OPA_40 : LV_OPA_COVER, LV_PART_INDICATOR);
-            lv_arc_set_value(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
+            const int32_t arc_val = static_cast<int32_t>(lroundf(state.progress * 1000.0f));
+            set_arc_if_changed(g_p0_arc, arc_val);
             lv_obj_move_foreground(g_p0_arc);
         }
         const bool show_stale = (!state.has_data || is_stale);
         set_hidden(g_gif_stale_bg, !show_stale);
         if (show_stale) {
-            lv_label_set_text(g_gif_stale_lbl, friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf)));
-            lv_obj_move_foreground(g_gif_stale_bg);
+            set_label_if_changed(g_gif_stale_lbl, friendly_state_label(state, is_stale, now_ms, buf, sizeof(buf)));
         }
-        if (g_gif_obj) {
+        if (g_gif_obj && show_stale != g_gif_was_stale) {
             lv_obj_set_style_img_opa(g_gif_obj, show_stale ? LV_OPA_50 : LV_OPA_COVER, 0);
+            g_gif_was_stale = show_stale;
+        }
+        const bool show_temps = cfg.gif_temps && state.has_data &&
+            (strcmp(g_active_gif, "standby") == 0 || strcmp(g_active_gif, "voron") == 0);
+        set_hidden(g_gif_temps_lbl, !show_temps);
+        if (show_temps) {
+            snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+            set_label_if_changed(g_gif_temps_lbl, buf);
         }
         return;
     }
@@ -568,17 +598,17 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
         lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
         lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-        lv_arc_set_value(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
+        set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
 
         snprintf(buf, sizeof(buf), "%d%%", static_cast<int>(lroundf(state.progress * 100.0f)));
-        lv_label_set_text(g_print_pct, buf);
+        set_label_if_changed(g_print_pct, buf);
 
         const int32_t spd_pct = static_cast<int32_t>(fminf(100.0f, (fabsf(state.live_velocity) / 300.0f) * 100.0f));
         const int32_t ext_pct = static_cast<int32_t>(fminf(100.0f, (fabsf(state.live_extruder_vel) / 25.0f) * 100.0f));
         const int32_t acc_pct = static_cast<int32_t>(fminf(100.0f, (state.max_accel / 20000.0f) * 100.0f));
-        lv_bar_set_value(g_print_bar_spd, spd_pct, LV_ANIM_OFF);
-        lv_bar_set_value(g_print_bar_ext, ext_pct, LV_ANIM_OFF);
-        lv_bar_set_value(g_print_bar_acc, acc_pct, LV_ANIM_OFF);
+        set_bar_if_changed(g_print_bar_spd, spd_pct);
+        set_bar_if_changed(g_print_bar_ext, ext_pct);
+        set_bar_if_changed(g_print_bar_acc, acc_pct);
         lv_obj_set_style_bg_color(
             g_print_bar_ext,
             (state.live_extruder_vel < -0.05f) ? COL_RETRACT : COL_EXTRUDE,
@@ -586,7 +616,7 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         );
 
         snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
-        lv_label_set_text(g_print_temps, buf);
+        set_label_if_changed(g_print_temps, buf);
         return;
     }
 
@@ -601,18 +631,18 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
         lv_obj_set_style_arc_color(g_p0_arc, heat_dk, LV_PART_MAIN);
         lv_obj_set_style_arc_color(g_p0_arc, heat_col, LV_PART_INDICATOR);
         lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-        lv_arc_set_value(g_p0_arc, static_cast<int32_t>(lroundf(ratio * 1000.0f)));
+        set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(ratio * 1000.0f)));
 
         lv_obj_set_style_bg_color(g_heat_bar, heat_dk, LV_PART_MAIN);
         lv_obj_set_style_bg_color(g_heat_bar, heat_col, LV_PART_INDICATOR);
         lv_obj_set_style_bg_grad_color(g_heat_bar, g_col_value, LV_PART_INDICATOR);
-        lv_bar_set_value(g_heat_bar, static_cast<int32_t>(lroundf(ratio * 100.0f)), LV_ANIM_OFF);
+        set_bar_if_changed(g_heat_bar, static_cast<int32_t>(lroundf(ratio * 100.0f)));
 
         snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", actual);
-        lv_label_set_text(g_heat_actual, buf);
-        lv_label_set_text(g_heat_title, nozzle ? "HEATING NOZZLE" : "HEATING BED");
+        set_label_if_changed(g_heat_actual, buf);
+        set_label_if_changed(g_heat_title, nozzle ? "HEATING NOZZLE" : "HEATING BED");
         snprintf(buf, sizeof(buf), "/ %.0f\xC2\xB0", target);
-        lv_label_set_text(g_heat_target, buf);
+        set_label_if_changed(g_heat_target, buf);
         return;
     }
 
@@ -860,6 +890,10 @@ void ui_apply_config(const DeviceConfig &cfg) {
     if (g_print_bar_spd) lv_obj_set_style_bg_color(g_print_bar_spd, g_col_accent, LV_PART_INDICATOR);
     if (g_print_bar_acc) lv_obj_set_style_bg_color(g_print_bar_acc, g_col_value, LV_PART_INDICATOR);
 
+    if (g_p0_arc) {
+        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent_dk, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_p0_arc, g_col_accent, LV_PART_INDICATOR);
+    }
     if (g_p1_arc)      lv_obj_set_style_arc_color(g_p1_arc, g_col_accent_dk, LV_PART_MAIN);
     if (g_p1_noz_card) {
         lv_obj_set_style_bg_color(g_p1_noz_card, g_col_card_bg, 0);

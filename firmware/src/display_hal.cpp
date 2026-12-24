@@ -12,7 +12,7 @@ TFT_eSPI g_tft = TFT_eSPI();
 int8_t g_backlight_level = -1;
 portMUX_TYPE g_bl_mux = portMUX_INITIALIZER_UNLOCKED;
 
-// 240 x 48 partial render buffer (~23 KB internal SRAM) for fast SPI flushes
+// 240 x 48 internal SRAM strip (~23 KB); LV_COLOR_16_SWAP == 1 enables zero-copy 80 MHz SPI writes
 constexpr uint32_t DRAW_BUF_LINES = 48;
 static lv_disp_draw_buf_t g_draw_buf;
 static lv_color_t g_buf1[TFT_WIDTH * DRAW_BUF_LINES];
@@ -24,7 +24,8 @@ void disp_flush_cb(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color
 
     g_tft.startWrite();
     g_tft.setAddrWindow(area->x1, area->y1, w, h);
-    g_tft.pushColors(reinterpret_cast<uint16_t *>(&color_p->full), w * h, true);
+    // LV_COLOR_16_SWAP == 1 already produces big-endian SPI RGB565 (no CPU swap loop)
+    g_tft.pushColors(reinterpret_cast<uint16_t *>(&color_p->full), w * h, false);
     g_tft.endWrite();
 
     lv_disp_flush_ready(disp);
@@ -64,7 +65,6 @@ void display_set_backlight(int8_t level) {
     const int8_t pulses = from - level;
 
     if (pulses > 0) {
-        // Keep interrupts off during short 1 us pulses so FreeRTOS ticks cannot stretch LOW > 2.5 ms
         portENTER_CRITICAL(&g_bl_mux);
         for (int8_t i = 0; i < pulses; ++i) {
             digitalWrite(LCD_BL_PIN, LOW);
@@ -87,7 +87,8 @@ void display_set_rotation(uint8_t rot) {
 
 void display_hal_init() {
     g_tft.begin();
-    g_tft.invertDisplay(1);  // Required for KNOMI V2 GC9A01 panel (matches upstream)
+    g_tft.invertDisplay(1);  // Required for KNOMI V2 GC9A01 panel
+    g_tft.setSwapBytes(false);
     g_tft.fillScreen(TFT_BLACK);
 
     backlight_init();

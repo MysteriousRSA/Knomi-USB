@@ -16,6 +16,7 @@ struct DeviceConfig {
     uint8_t  default_page;     // 0=Auto, 1=Temp Cards, 2=Pro Telemetry
     bool     use_gifs;         // Play installed LittleFS GIFs when available
     bool     print_gif;        // Use printing.gif during printing instead of 360% gauge
+    bool     gif_temps;        // Show compact N/B temperature pill below standby GIFs
 };
 
 void device_config_defaults(DeviceConfig &cfg);

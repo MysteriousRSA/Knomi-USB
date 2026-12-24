@@ -41,7 +41,7 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         sizeof(body),
         "@K1CR,{\"op\":\"%s\",\"ok\":%u,\"accent\":\"%s\",\"value\":\"%s\",\"bed\":\"%s\",\"bg\":\"%s\","
         "\"brightness\":%u,\"stale_brightness\":%u,\"rotation\":%u,\"default_page\":%u,"
-        "\"use_gifs\":%s,\"print_gif\":%s}",
+        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s}",
         op,
         ok ? 1U : 0U,
         c_acc,
@@ -53,7 +53,8 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         static_cast<unsigned>(cfg.rotation),
         static_cast<unsigned>(cfg.default_page),
         cfg.use_gifs ? "true" : "false",
-        cfg.print_gif ? "true" : "false"
+        cfg.print_gif ? "true" : "false",
+        cfg.gif_temps ? "true" : "false"
     );
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) {
         out[0] = '\0';
@@ -95,6 +96,7 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
     }
     if (obj.containsKey("use_gifs"))  cfg.use_gifs  = obj["use_gifs"].as<bool>();
     if (obj.containsKey("print_gif")) cfg.print_gif = obj["print_gif"].as<bool>();
+    if (obj.containsKey("gif_temps")) cfg.gif_temps = obj["gif_temps"].as<bool>();
 }
 
 }  // namespace
@@ -110,6 +112,7 @@ void device_config_defaults(DeviceConfig &cfg) {
     cfg.default_page     = 0;
     cfg.use_gifs         = true;
     cfg.print_gif        = false;
+    cfg.gif_temps        = true;
 }
 
 bool device_config_load(DeviceConfig &cfg) {
@@ -152,6 +155,7 @@ bool device_config_save(const DeviceConfig &cfg) {
     doc["default_page"]     = cfg.default_page;
     doc["use_gifs"]         = cfg.use_gifs;
     doc["print_gif"]        = cfg.print_gif;
+    doc["gif_temps"]        = cfg.gif_temps;
 
     File f = LittleFS.open(CONFIG_PATH, "w");
     if (!f) {

@@ -10,6 +10,7 @@ from knomi_usb_bridge import (
     build_telemetry_payload,
     crc16_ccitt,
     encode_frame,
+    is_printer_active,
     merge_klipper_status,
 )
 from knomi_gifs import (
@@ -137,6 +138,12 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNotNone(parsed)
         assert parsed is not None
         self.assertEqual(parsed["accent"], "#C02F30")
+
+    def test_adaptive_idle_detection(self) -> None:
+        self.assertFalse(is_printer_active({"st": "standby", "ntg": 0.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
+        self.assertTrue(is_printer_active({"st": "standby", "ntg": 210.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
+        self.assertTrue(is_printer_active({"st": "printing", "ntg": 0.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
+        self.assertTrue(is_printer_active({"st": "standby", "act": "homing", "ntg": 0.0, "btg": 0.0, "v": 0.0, "ev": 0.0}))
 
 
 if __name__ == "__main__":

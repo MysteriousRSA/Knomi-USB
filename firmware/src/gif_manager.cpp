@@ -114,6 +114,10 @@ bool gif_manager_ready() {
     return g_fs_ready;
 }
 
+bool gif_manager_is_uploading() {
+    return g_up.active;
+}
+
 bool gif_manager_has_slot(const char *slot) {
     if (!g_fs_ready || !is_valid_slot_name(slot)) return false;
     char path[48];
@@ -198,7 +202,7 @@ void gif_manager_handle_command(const char *json_str, char *reply_out, size_t re
         return;
     }
 
-    StaticJsonDocument<640> doc;
+    StaticJsonDocument<1536> doc;
     if (deserializeJson(doc, json_str) || !doc.is<JsonObject>()) {
         format_reply("{\"ok\":0,\"err\":\"bad_json\"}", reply_out, reply_out_size);
         return;
@@ -308,14 +312,25 @@ void gif_manager_handle_command(const char *json_str, char *reply_out, size_t re
         }
         const uint32_t idx = doc["i"] | 0xFFFFFFFFU;
         const char *b64 = doc["d"] | "";
-        if (idx != g_up.expected_chunk || b64[0] == '\0') {
+        if (b64[0] == '\0') {
+            format_reply("{\"op\":\"data\",\"ok\":0,\"err\":\"empty_chunk\"}", reply_out, reply_out_size);
+            return;
+        }
+        // Idempotent retry: if host retransmitted the previous chunk after a missed ACK, re-ACK cleanly
+        if (g_up.expected_chunk > 0 && idx == (g_up.expected_chunk - 1)) {
+            char body[96];
+            snprintf(body, sizeof(body), "{\"op\":\"data\",\"ok\":1,\"i\":%lu}", static_cast<unsigned long>(idx));
+            format_reply(body, reply_out, reply_out_size);
+            return;
+        }
+        if (idx != g_up.expected_chunk) {
             char body[128];
             snprintf(body, sizeof(body), "{\"op\":\"data\",\"ok\":0,\"err\":\"bad_seq\",\"exp\":%lu}", static_cast<unsigned long>(g_up.expected_chunk));
             format_reply(body, reply_out, reply_out_size);
             return;
         }
 
-        uint8_t decoded[300];
+        uint8_t decoded[900];
         size_t out_len = 0;
         const int rc = mbedtls_base64_decode(
             decoded,

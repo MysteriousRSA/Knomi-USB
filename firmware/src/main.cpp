@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_log.h>
+#include <esp_task_wdt.h>
 #include <lvgl.h>
 
 #include "device_config.h"
@@ -11,14 +12,17 @@
 
 namespace {
 
-constexpr uint32_t SERIAL_BAUD   = 115200;
-constexpr uint32_t UI_REFRESH_MS = 33;    // ~30 Hz for smooth KNOMI animations
-constexpr uint32_t HEARTBEAT_MS  = 1000;  // 1 Hz framed @K1R status reply
+constexpr uint32_t SERIAL_BAUD       = 115200;
+constexpr uint32_t UI_REFRESH_MS     = 33;    // ~30 Hz for smooth KNOMI animations
+constexpr uint32_t HEARTBEAT_MS      = 1000;  // 1 Hz framed @K1R status reply
+constexpr uint32_t WDT_TIMEOUT_SEC   = 10;    // Auto-recover if a corrupt GIF stalls decode
+constexpr uint32_t FAST_BURST_MS     = 300;   // Skip idle sleep while USB-C upload chunks arrive
 
 TelemetryState g_state;
 DeviceConfig   g_cfg;
 uint32_t g_last_ui_ms        = 0;
 uint32_t g_last_heartbeat_ms = 0;
+uint32_t g_fast_until_ms     = 0;
 int8_t   g_override_bl       = -1;
 bool     g_was_stale         = true;
 uint8_t  g_applied_rotation  = 0;
@@ -29,6 +33,7 @@ char g_cmd_reply[540];
 void apply_hardware_config(bool is_stale) {
     if (g_cfg.rotation != g_applied_rotation) {
         display_set_rotation(g_cfg.rotation);
+        touch_hal_set_rotation(g_cfg.rotation);
         g_applied_rotation = g_cfg.rotation;
     }
     const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
@@ -42,7 +47,7 @@ void apply_hardware_config(bool is_stale) {
 void setup() {
     esp_log_level_set("*", ESP_LOG_NONE);
 
-    Serial.setRxBufferSize(2048);
+    Serial.setRxBufferSize(4096);
     Serial.begin(SERIAL_BAUD);
 
     protocol_init(g_state);
@@ -55,13 +60,20 @@ void setup() {
     display_set_backlight(static_cast<int8_t>(g_cfg.stale_brightness));
 
     touch_hal_init();
+    touch_hal_set_rotation(g_cfg.rotation);
     ui_init(g_cfg);
+
+    // Hardware task watchdog for unattended 24/7 printer operation
+    esp_task_wdt_init(WDT_TIMEOUT_SEC, true);
+    esp_task_wdt_add(nullptr);
 
     ui_update(g_state, g_cfg, millis(), true);
     lv_timer_handler();
 }
 
 void loop() {
+    esp_task_wdt_reset();
+
     const uint32_t now = millis();
     bool got_frame = false;
     bool force_ui = false;
@@ -82,8 +94,8 @@ void loop() {
             got_frame = true;
             g_override_bl = g_state.req_backlight;
         } else if (kind == FrameKind::GifCommand) {
-            // Stop active LVGL GIF object safely before overwriting/deleting LittleFS files
-            if (strstr(g_cmd_json, "\"del\"") || strstr(g_cmd_json, "\"end\"")) {
+            g_fast_until_ms = now + FAST_BURST_MS;
+            if (strstr(g_cmd_json, "\"put\"") || strstr(g_cmd_json, "\"del\"") || strstr(g_cmd_json, "\"end\"")) {
                 ui_stop_gif();
                 force_ui = true;
             }
@@ -92,6 +104,7 @@ void loop() {
                 Serial.write(reinterpret_cast<const uint8_t *>(g_cmd_reply), strlen(g_cmd_reply));
             }
         } else if (kind == FrameKind::ConfigCommand) {
+            g_fast_until_ms = now + FAST_BURST_MS;
             bool changed = false;
             const uint8_t prev_default_page = g_cfg.default_page;
             device_config_handle_command(g_cmd_json, g_cfg, changed, g_cmd_reply, sizeof(g_cmd_reply));
@@ -140,5 +153,11 @@ void loop() {
     }
 
     lv_timer_handler();
-    delay(5);
+
+    // Yield immediately during active USB-C upload bursts for ~3x faster GIF transfers
+    if (Serial.available() > 0 || static_cast<int32_t>(g_fast_until_ms - now) > 0) {
+        yield();
+    } else {
+        delay(5);
+    }
 }

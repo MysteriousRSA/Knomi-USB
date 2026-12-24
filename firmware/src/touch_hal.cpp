@@ -39,6 +39,7 @@ int16_t g_last_y = 0;
 int16_t g_lv_x = 120;
 int16_t g_lv_y = 120;
 bool g_lv_pressed = false;
+bool g_lv_pending_press = false;
 uint32_t g_last_action_ms = 0;
 uint32_t g_last_touch_ms = 0;
 lv_indev_drv_t g_indev_drv;
@@ -122,7 +123,12 @@ void lvgl_touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     (void)drv;
     data->point.x = g_lv_x;
     data->point.y = g_lv_y;
-    data->state = g_lv_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    if (g_lv_pending_press) {
+        g_lv_pending_press = false;
+        data->state = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state = g_lv_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    }
 }
 
 }  // namespace
@@ -193,12 +199,24 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
     const int16_t y = static_cast<int16_t>(((raw[4] & 0x0F) << 8) | raw[5]);
 
     if (finger > 0) {
-        map_point_rotated(x, y, g_lv_x, g_lv_y);
-        g_lv_pressed = true;
         if (!g_touch_down) {
             g_touch_down = true;
             g_start_x = x;
             g_start_y = y;
+            map_point_rotated(x, y, g_lv_x, g_lv_y);
+            g_lv_pending_press = true;
+            g_lv_pressed = true;
+        } else {
+            // If finger moved into a swipe gesture, cancel LVGL button press cleanly
+            if (abs(x - g_start_x) > 18 || abs(y - g_start_y) > 18) {
+                g_lv_x = -10;
+                g_lv_y = -10;
+                g_lv_pressed = false;
+                g_lv_pending_press = false;
+            } else {
+                map_point_rotated(x, y, g_lv_x, g_lv_y);
+                g_lv_pressed = true;
+            }
         }
         g_last_x = x;
         g_last_y = y;

@@ -4,14 +4,19 @@
 #include <stdint.h>
 #include "device_config.h"
 #include "protocol.h"
+#include "ui_menu.h"
 
 constexpr uint8_t UI_PAGE_COUNT = 3;
 
 void ui_init(const DeviceConfig &cfg);
 void ui_apply_config(const DeviceConfig &cfg);
+void ui_set_action_callback(UiActionCallback cb);
 void ui_set_page(uint8_t page);
 void ui_next_page(int8_t delta);
 uint8_t ui_get_page();
+bool ui_is_menu_open();
+void ui_open_menu(const TelemetryState &state, const DeviceConfig &cfg);
+bool ui_menu_back();
 void ui_stop_gif();
 void ui_show_toast(const char *msg, bool ok, uint32_t now_ms);
 void ui_update(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms, bool is_stale);

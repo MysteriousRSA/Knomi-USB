@@ -993,7 +993,25 @@ void ui_apply_config(const DeviceConfig &cfg) {
     if (!cfg.use_gifs) {
         ui_stop_gif();
     }
+    ui_menu_apply_config(cfg);
     refresh_page_visibility();
+}
+
+void ui_set_action_callback(UiActionCallback cb) {
+    ui_menu_set_action_callback(cb);
+}
+
+bool ui_is_menu_open() {
+    return ui_menu_is_open();
+}
+
+void ui_open_menu(const TelemetryState &state, const DeviceConfig &cfg) {
+    ui_stop_gif();
+    ui_menu_open_hub(state, cfg);
+}
+
+bool ui_menu_back() {
+    return ui_menu_handle_back();
 }
 
 void ui_init(const DeviceConfig &cfg) {
@@ -1020,6 +1038,8 @@ void ui_init(const DeviceConfig &cfg) {
         lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         g_dots[i] = d;
     }
+
+    ui_menu_init(scr, cfg);
 
     g_toast_bg = lv_obj_create(scr);
     lv_obj_set_size(g_toast_bg, 184, 30);
@@ -1068,6 +1088,13 @@ void ui_update(const TelemetryState &state, const DeviceConfig &cfg, uint32_t no
     if (g_toast_bg && g_toast_until != 0 && static_cast<int32_t>(now_ms - g_toast_until) >= 0) {
         lv_obj_add_flag(g_toast_bg, LV_OBJ_FLAG_HIDDEN);
         g_toast_until = 0;
+    }
+    if (gif_manager_is_uploading() && ui_menu_is_open()) {
+        ui_menu_close();
+    }
+    if (ui_menu_is_open()) {
+        ui_menu_update(state, cfg, is_stale);
+        return;
     }
     if (g_page == 0) {
         update_page0(state, cfg, now_ms, is_stale);

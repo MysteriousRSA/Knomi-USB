@@ -27,9 +27,24 @@ uint32_t g_fast_until_ms     = 0;
 int8_t   g_override_bl       = -1;
 bool     g_was_stale         = true;
 uint8_t  g_applied_rotation  = 0;
+uint32_t g_action_seq        = 0;
 
 char g_cmd_json[KNOMI_MAX_FRAME_LEN];
 char g_cmd_reply[540];
+
+void on_ui_action(const char *act, const char *extra_json) {
+    const uint32_t now = millis();
+    if (!g_state.has_data || g_was_stale) {
+        ui_show_toast("NO USB LINK", false, now);
+        return;
+    }
+    g_action_seq++;
+    char frame[280];
+    const size_t n = protocol_format_action(g_action_seq, act, extra_json, frame, sizeof(frame));
+    if (n > 0) {
+        Serial.write(reinterpret_cast<const uint8_t *>(frame), n);
+    }
+}
 
 void apply_hardware_config(bool is_stale) {
     if (g_cfg.rotation != g_applied_rotation) {
@@ -63,6 +78,7 @@ void setup() {
     touch_hal_init();
     touch_hal_set_rotation(g_cfg.rotation);
     ui_init(g_cfg);
+    ui_set_action_callback(on_ui_action);
     touch_hal_register_lvgl();
 
     // Hardware task watchdog for unattended 24/7 printer operation
@@ -146,12 +162,22 @@ void loop() {
     }
 
     const TouchAction act = touch_hal_poll(now);
-    if (act == TouchAction::SwipeLeft || act == TouchAction::Tap) {
-        ui_next_page(1);
-        force_ui = true;
-    } else if (act == TouchAction::SwipeRight) {
-        ui_next_page(-1);
-        force_ui = true;
+    if (ui_is_menu_open()) {
+        if (act == TouchAction::SwipeDown) {
+            ui_menu_back();
+            force_ui = true;
+        }
+    } else {
+        if (act == TouchAction::SwipeUp) {
+            ui_open_menu(g_state, g_cfg);
+            force_ui = true;
+        } else if (act == TouchAction::SwipeLeft || act == TouchAction::Tap) {
+            ui_next_page(1);
+            force_ui = true;
+        } else if (act == TouchAction::SwipeRight) {
+            ui_next_page(-1);
+            force_ui = true;
+        }
     }
 
     const bool uploading = gif_manager_is_uploading();

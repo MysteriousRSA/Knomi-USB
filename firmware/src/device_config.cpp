@@ -41,7 +41,7 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         sizeof(body),
         "@K1CR,{\"op\":\"%s\",\"ok\":%u,\"accent\":\"%s\",\"value\":\"%s\",\"bed\":\"%s\",\"bg\":\"%s\","
         "\"brightness\":%u,\"stale_brightness\":%u,\"rotation\":%u,\"default_page\":%u,"
-        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s,\"sleep_min\":%u,"
+        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s,\"sleep_min\":%u,\"sleep_brightness\":%u,"
         "\"presets\":{\"pla\":[%u,%u],\"petg\":[%u,%u],\"abs\":[%u,%u]}}",
         op,
         ok ? 1U : 0U,
@@ -57,6 +57,7 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         cfg.print_gif ? "true" : "false",
         cfg.gif_temps ? "true" : "false",
         static_cast<unsigned>(cfg.sleep_min),
+        static_cast<unsigned>(cfg.sleep_brightness),
         static_cast<unsigned>(cfg.pla_noz),
         static_cast<unsigned>(cfg.pla_bed),
         static_cast<unsigned>(cfg.petg_noz),
@@ -80,10 +81,12 @@ uint16_t clamp_temp(int v, int hi) {
 
 void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
     uint32_t col = 0;
-    if (obj.containsKey("accent") && parse_hex_color(obj["accent"] | "", col)) cfg.accent_hex = col;
-    if (obj.containsKey("value")  && parse_hex_color(obj["value"]  | "", col)) cfg.value_hex  = col;
-    if (obj.containsKey("bed")    && parse_hex_color(obj["bed"]    | "", col)) cfg.bed_hex    = col;
-    if (obj.containsKey("bg")     && parse_hex_color(obj["bg"]     | "", col)) cfg.bg_hex     = col;
+    if (obj.containsKey("primary")   && parse_hex_color(obj["primary"]   | "", col)) cfg.accent_hex = col;
+    if (obj.containsKey("secondary") && parse_hex_color(obj["secondary"] | "", col)) cfg.bed_hex    = col;
+    if (obj.containsKey("accent")    && parse_hex_color(obj["accent"]    | "", col)) cfg.accent_hex = col;
+    if (obj.containsKey("value")     && parse_hex_color(obj["value"]     | "", col)) cfg.value_hex  = col;
+    if (obj.containsKey("bed")       && parse_hex_color(obj["bed"]       | "", col)) cfg.bed_hex    = col;
+    if (obj.containsKey("bg")        && parse_hex_color(obj["bg"]        | "", col)) cfg.bg_hex     = col;
 
     if (obj.containsKey("brightness")) {
         int v = obj["brightness"].as<int>();
@@ -116,6 +119,12 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
         if (v < 0) v = 0;
         if (v > 120) v = 120;
         cfg.sleep_min = static_cast<uint8_t>(v);
+    }
+    if (obj.containsKey("sleep_brightness")) {
+        int v = obj["sleep_brightness"].as<int>();
+        if (v < 0) v = 0;
+        if (v > 15) v = 15;
+        cfg.sleep_brightness = static_cast<uint8_t>(v);
     }
 
     if (obj.containsKey("presets") && obj["presets"].is<JsonObject>()) {
@@ -156,6 +165,7 @@ void device_config_defaults(DeviceConfig &cfg) {
     cfg.abs_noz          = 255;
     cfg.abs_bed          = 105;
     cfg.sleep_min        = 0;
+    cfg.sleep_brightness = 0;
 }
 
 bool device_config_load(DeviceConfig &cfg) {
@@ -200,6 +210,7 @@ bool device_config_save(const DeviceConfig &cfg) {
     doc["print_gif"]        = cfg.print_gif;
     doc["gif_temps"]        = cfg.gif_temps;
     doc["sleep_min"]        = cfg.sleep_min;
+    doc["sleep_brightness"] = cfg.sleep_brightness;
     JsonObject pr = doc.createNestedObject("presets");
     JsonArray pla = pr.createNestedArray("pla");
     pla.add(cfg.pla_noz); pla.add(cfg.pla_bed);

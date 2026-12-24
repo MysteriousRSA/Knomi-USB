@@ -36,10 +36,12 @@ from knomi_gifs import (
 )
 from knomi_studio import (
     EmbeddedBridgeBackend,
+    HTML_PAGE,
     PresetStore,
     decode_share_payload,
     discover_gif_packs,
     encode_share_code,
+    sanitize_preset_config,
 )
 
 
@@ -415,6 +417,27 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(pack_dir.name, "boykisser-dark")
         self.assertEqual(pack_name, "Boykisser Dark")
         self.assertTrue(clear_other)
+
+    def test_idle_dim_color_aliases_and_studio_ui_labels(self) -> None:
+        san = sanitize_preset_config(
+            {
+                "primary": "#e11d48",
+                "secondary": "#0ea5e9",
+                "sleep_min": 5,
+                "sleep_brightness": 22,
+            }
+        )
+        self.assertEqual(san["accent"], "#E11D48")
+        self.assertEqual(san["bed"], "#0EA5E9")
+        self.assertEqual(san["sleep_min"], 5)
+        self.assertEqual(san["sleep_brightness"], 15)
+
+        code = encode_share_code("Dim Mode", {"accent": "#C02F30", "sleep_min": 10, "sleep_brightness": 3})
+        decoded = decode_share_payload(code)
+        self.assertEqual(decoded["config"]["sleep_brightness"], 3)
+
+        for needle in (">Primary<", ">Secondary<", ">Values<", ">Background<", "Dim Brightness", "sleep_brightness"):
+            self.assertIn(needle, HTML_PAGE)
 
 
 if __name__ == "__main__":

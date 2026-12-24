@@ -109,6 +109,8 @@ PRESET_KEYS = (
     "use_gifs",
     "gif_temps",
     "print_gif",
+    "sleep_min",
+    "sleep_brightness",
 )
 
 BUILTIN_PRESETS: list[dict[str, Any]] = [
@@ -276,8 +278,11 @@ PREVIEW_PRESETS: dict[str, dict[str, Any]] = {
 def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
     """Extract and validate known config fields for a portable preset."""
     out: dict[str, Any] = {}
-    for color_key in ("accent", "value", "bed", "bg"):
-        val = str(raw.get(color_key) or "").strip()
+    for color_key, alias_key in (("accent", "primary"), ("bed", "secondary"), ("value", None), ("bg", None)):
+        raw_val = raw.get(color_key)
+        if (raw_val is None or str(raw_val).strip() == "") and alias_key:
+            raw_val = raw.get(alias_key)
+        val = str(raw_val or "").strip()
         if re.fullmatch(r"#?[0-9a-fA-F]{6}", val):
             out[color_key] = ("#" + val.lstrip("#")).upper()
     if "brightness" in raw:
@@ -290,6 +295,8 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
         out["default_page"] = max(0, min(5, int(raw["default_page"])))
     if "sleep_min" in raw:
         out["sleep_min"] = max(0, min(120, int(raw["sleep_min"])))
+    if "sleep_brightness" in raw:
+        out["sleep_brightness"] = max(0, min(15, int(raw["sleep_brightness"])))
     for bool_key in ("use_gifs", "gif_temps", "print_gif"):
         if bool_key in raw:
             out[bool_key] = bool(raw[bool_key])
@@ -769,160 +776,386 @@ HTML_PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Knomi-USB Config Studio</title>
+<title>Knomi-USB Studio</title>
 <style>
   :root {
-    --bg: #0b0d12;
-    --panel: #141720;
-    --border: #252a38;
-    --text: #f1f5f9;
+    --bg: #06080d;
+    --panel: #0d111a;
+    --panel-2: #121723;
+    --border: #1e2534;
+    --border-hi: #2f3a52;
+    --text: #f8fafc;
     --muted: #94a3b8;
-    --accent: #c02f30;
-    --gold: #ffd164;
+    --subtle: #64748b;
+    --primary: #c02f30;
+    --primary-fg: #ffffff;
+    --primary-glow: rgba(192, 47, 48, 0.22);
+    --secondary: #38bdf8;
     --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-    background: var(--bg); color: var(--text); padding: 18px;
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background:
+      radial-gradient(900px 520px at 14% -8%, var(--primary-glow), transparent 60%),
+      radial-gradient(700px 440px at 90% 108%, rgba(56, 189, 248, 0.08), transparent 60%),
+      var(--bg);
+    background-attachment: fixed;
+    color: var(--text);
+    padding: 18px;
+    min-height: 100vh;
   }
-  .wrap { max-width: 1200px; margin: 0 auto; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  /* Stealth Header */
   header {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; padding: 14px 18px; background: var(--panel);
-    border: 1px solid var(--border); border-radius: 14px; margin-bottom: 14px;
+    gap: 12px; padding: 12px 18px;
+    background: rgba(13, 17, 26, 0.88);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    margin-bottom: 14px;
   }
-  h1 { margin: 0; font-size: 19px; display: flex; align-items: center; gap: 10px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; display: inline-block; }
-  .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand-title {
+    font-size: 15px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase;
+    display: inline-flex; align-items: center; gap: 9px;
+  }
+  .dot {
+    width: 9px; height: 9px; border-radius: 50%; background: var(--err);
+    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.16); display: inline-block;
+    transition: .2s;
+  }
+  .dot.on {
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18), 0 0 10px rgba(34, 197, 94, 0.65);
+  }
+  .meta-pill {
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    padding: 4px 10px; border-radius: 999px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .meta-pill.klip { color: #e2e8f0; border-color: var(--border-hi); }
+  .unsaved-badge {
+    font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    padding: 3px 9px; border-radius: 999px;
+    background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fcd34d; display: none;
+  }
+
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  select, input[type="text"], button {
-    background: #1c2130; color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 7px 10px; font-size: 13px;
+  .row-between { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+
+  /* Buttons & Inputs */
+  select, input[type="text"], input[type="number"], button {
+    font-family: inherit;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 10px; padding: 7px 12px; font-size: 13px;
+    outline: none; transition: border-color .15s, background .15s, filter .15s, box-shadow .15s;
   }
-  button { cursor: pointer; font-weight: 600; transition: .15s; }
-  button:hover { border-color: #475569; background: #252b3d; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.primary:hover { filter: brightness(1.12); }
-  button.danger { background: #3b1418; border-color: #7f1d1d; color: #fca5a5; }
-  button.active-tab { border-color: var(--gold); color: var(--gold); background: #221d14; }
-  button.xs { padding: 4px 8px; font-size: 11px; }
-  button:disabled { opacity: .45; cursor: not-allowed; }
-  .klipper-banner {
-    display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
-    padding: 10px 16px; background: #101522; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 16px;
-    font-size: 13px;
+  select:focus, input[type="text"]:focus, input[type="number"]:focus {
+    border-color: var(--border-hi);
   }
-  .grid { display: grid; grid-template-columns: 330px 1fr 1fr; gap: 16px; align-items: start; }
-  @media (max-width: 1080px) { .grid { grid-template-columns: 1fr 1fr; } }
-  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  button {
+    cursor: pointer; font-weight: 600; border-radius: 999px;
+    padding: 7px 14px; font-size: 12.5px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  button:hover { border-color: var(--border-hi); background: #192031; }
+  button.primary {
+    background: var(--primary); border-color: var(--primary); color: var(--primary-fg);
+    box-shadow: 0 4px 16px var(--primary-glow);
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
+  button.ghost:hover { color: var(--text); background: var(--panel-2); }
+  button.danger {
+    background: rgba(127, 29, 29, 0.25); border-color: rgba(239, 68, 68, 0.35); color: #fca5a5;
+  }
+  button.danger:hover { background: rgba(127, 29, 29, 0.45); border-color: rgba(239, 68, 68, 0.6); }
+  button.xs { padding: 5px 11px; font-size: 11.5px; }
+  button:disabled { opacity: .42; cursor: not-allowed; box-shadow: none; }
+
+  /* Global Progress Banner */
+  .job-banner {
+    display: none; margin-bottom: 14px; padding: 11px 16px;
+    background: var(--panel); border: 1px solid var(--border-hi); border-radius: 14px;
+  }
+  .job-banner.err { border-color: rgba(239, 68, 68, 0.55); }
+  .job-banner.ok { border-color: rgba(34, 197, 94, 0.45); }
+  .bar { width: 100%; height: 6px; background: #182030; border-radius: 999px; overflow: hidden; margin-top: 7px; }
+  .bar > div { height: 100%; background: var(--primary); border-radius: 999px; transition: width .15s; }
+  .bar.ok > div { background: var(--ok); }
+
+  /* Main 2-Column Layout */
+  .layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 920px) {
+    .layout { grid-template-columns: 1fr; }
+    .stage-card { position: static !important; }
+  }
+
   .card {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 14px; padding: 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 18px;
   }
-  .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--gold); letter-spacing: .3px; }
-  .field { display: flex; align-items: center; justify-content: space-between; margin: 9px 0; gap: 10px; }
-  .field label { font-size: 13px; color: var(--muted); }
-  .colors { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  .color-box {
-    display: flex; align-items: center; justify-content: space-between;
-    background: #10131b; border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-size: 13px;
-  }
-  input[type="color"] { width: 32px; height: 26px; border: none; background: transparent; cursor: pointer; }
-  .preset-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 240px; overflow-y: auto; }
-  .preset-row {
+  .stage-card { position: sticky; top: 18px; }
+  .sec-title {
+    margin: 0 0 12px;
+    font-size: 11px; font-weight: 700;
+    letter-spacing: .12em; text-transform: uppercase;
+    color: var(--muted);
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 7px 10px; background: #10131b; border: 1px solid var(--border); border-radius: 10px;
   }
-  .swatches { display: inline-flex; gap: 3px; align-items: center; }
-  .swatches span { width: 10px; height: 10px; border-radius: 50%; border: 1px solid #334155; display: inline-block; }
-  .slot-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
-  .slot-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 10px; background: #10131b; border: 1px solid var(--border); border-radius: 10px;
-  }
-  .slot-name { font-weight: 600; font-size: 13px; }
-  .slot-meta { font-size: 12px; color: var(--muted); }
-  .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #1e293b; color: var(--muted); }
-  .pill.installed { background: #14532d; color: #86efac; }
-  .bar { width: 100%; height: 8px; background: #1e293b; border-radius: 4px; overflow: hidden; margin: 8px 0; }
-  .bar > div { height: 100%; background: var(--accent); transition: width .15s; }
-  .bezel-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .sub-meta { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+  /* Machined Stealth Ring Bezel */
+  .bezel-wrap { display: flex; flex-direction: column; align-items: center; gap: 13px; }
   .bezel {
-    width: 264px; height: 264px; border-radius: 50%;
-    background: radial-gradient(circle at 30% 25%, #2a2f3a, #0e1015 70%);
-    padding: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.65), inset 0 0 0 2px #333947;
-    display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
+    width: 268px; height: 268px; border-radius: 50%;
+    background: radial-gradient(circle at 30% 25%, #282f3f, #090b10 72%);
+    padding: 14px;
+    box-shadow:
+      0 18px 42px rgba(0, 0, 0, .72),
+      0 0 0 1px rgba(255, 255, 255, .07),
+      0 0 36px var(--primary-glow),
+      inset 0 1px 1px rgba(255, 255, 255, .14);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; position: relative;
   }
   .screen-clip {
-    width: 240px; height: 240px; border-radius: 50%; overflow: hidden; position: relative;
-    background: #000; box-shadow: inset 0 0 14px rgba(0,0,0,.8);
+    width: 240px; height: 240px; border-radius: 50%; overflow: hidden;
+    position: relative; background: #000;
+    box-shadow: inset 0 0 16px rgba(0, 0, 0, .85);
+    transition: filter .2s ease;
   }
   #simCanvas { width: 240px; height: 240px; display: block; transition: transform .2s ease; }
   #gifPreviewImg {
     position: absolute; inset: 0; width: 240px; height: 240px; object-fit: contain;
     display: none; pointer-events: none;
   }
-  .unsaved-badge {
-    font-size: 11px; padding: 2px 8px; border-radius: 999px;
-    background: #78350f; color: #fde68a; display: none;
+
+  /* Segmented Pills (echoing on-screen NOZ | BED | CHM) */
+  .seg {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 3px; border-radius: 999px;
+    background: #080b11; border: 1px solid var(--border);
   }
+  .seg.full { display: flex; width: 100%; }
+  .seg.full button { flex: 1; }
+  .seg button {
+    border: none; background: transparent; color: var(--muted);
+    padding: 6px 11px; font-size: 11.5px; font-weight: 700;
+    border-radius: 999px; letter-spacing: .02em;
+    box-shadow: none;
+  }
+  .seg button:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+  .seg button.active {
+    background: var(--primary); color: var(--primary-fg);
+    box-shadow: 0 2px 10px var(--primary-glow);
+  }
+  .seg.neutral button.active {
+    background: #1e2636; color: var(--text); box-shadow: none;
+    border: 1px solid var(--border-hi);
+  }
+  .seg.compact button { padding: 4px 8px; font-size: 11px; }
+
+  .stage-actions {
+    width: 100%; display: flex; gap: 8px; margin-top: 4px;
+    padding-top: 12px; border-top: 1px solid var(--border);
+  }
+  .stage-actions button.primary { flex: 1; padding: 10px 14px; font-size: 13px; }
+
+  /* Right Workspace Tabs */
+  .workspace { display: flex; flex-direction: column; gap: 14px; }
+  .tab-pane { display: none; flex-direction: column; gap: 14px; }
+  .tab-pane.active { display: flex; }
+
+  /* 2x2 Color Cards */
+  .color-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  @media (max-width: 520px) { .color-grid { grid-template-columns: 1fr; } }
+  .color-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 14px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 14px;
+    cursor: pointer; transition: border-color .15s;
+  }
+  .color-card:hover { border-color: var(--border-hi); }
+  .color-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .color-swatch-wrap {
+    width: 34px; height: 34px; border-radius: 50%; overflow: hidden; flex-shrink: 0;
+    border: 2px solid rgba(255, 255, 255, 0.16); position: relative;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .4);
+  }
+  .color-swatch-wrap input[type="color"] {
+    position: absolute; inset: -6px; width: 48px; height: 48px;
+    border: none; padding: 0; background: none; cursor: pointer;
+  }
+  .color-name { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .color-hint { font-size: 11px; color: var(--subtle); margin-top: 1px; }
+  .color-hex {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px; font-weight: 600; color: var(--muted);
+    background: #090c13; border: 1px solid var(--border);
+    padding: 4px 8px; border-radius: 8px;
+  }
+
+  /* Presets 2-col Grid */
+  .preset-grid {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+    margin-top: 12px;
+  }
+  @media (max-width: 560px) { .preset-grid { grid-template-columns: 1fr; } }
+  .preset-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 12px;
+  }
+  .swatches { display: inline-flex; gap: 3px; align-items: center; flex-shrink: 0; }
+  .swatches span { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(255,255,255,.15); display: inline-block; }
+  .preset-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Form Fields & Pill Toggles */
+  .field {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 8px 0;
+    border-bottom: 1px solid rgba(30, 37, 52, 0.55);
+  }
+  .field:last-child { border-bottom: none; padding-bottom: 0; }
+  .field:first-of-type { padding-top: 2px; }
+  .field label { font-size: 13px; color: #cbd5e1; }
+  .field .field-sub { font-size: 11px; color: var(--subtle); display: block; margin-top: 2px; }
+  .slider-wrap { display: flex; align-items: center; gap: 10px; }
+  .slider-val {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px; font-weight: 700; color: var(--text);
+    min-width: 44px; text-align: right;
+  }
+  input[type="range"] { width: 150px; accent-color: var(--primary); cursor: pointer; }
+
+  .switch { position: relative; display: inline-flex; width: 42px; height: 24px; flex-shrink: 0; cursor: pointer; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span {
+    position: absolute; inset: 0; border-radius: 999px;
+    background: #1a2130; border: 1px solid var(--border-hi);
+    transition: .18s;
+  }
+  .switch span::before {
+    content: ""; position: absolute; width: 18px; height: 18px; left: 2px; top: 2px;
+    border-radius: 50%; background: #94a3b8; transition: .18s;
+  }
+  .switch input:checked + span { background: var(--primary); border-color: var(--primary); }
+  .switch input:checked + span::before { transform: translateX(18px); background: var(--primary-fg); }
+
+  /* Preheat Grid */
+  .preheat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  @media (max-width: 560px) { .preheat-grid { grid-template-columns: 1fr; } }
+  .preheat-card {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 12px;
+  }
+  .preheat-card .mat { font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--muted); margin-bottom: 8px; }
+  .preheat-card input[type="number"] { width: 100%; padding: 6px 8px; text-align: center; font-weight: 600; }
+
+  /* GIF Pack Box & Slots Grid */
+  .pack-box {
+    padding: 13px 14px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 14px;
+    margin-bottom: 12px;
+  }
+  .slot-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  @media (max-width: 560px) { .slot-grid { grid-template-columns: 1fr; } }
+  .slot-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 9px 12px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 12px;
+  }
+  .slot-name { font-weight: 700; font-size: 12.5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: #182030; color: var(--muted); border: 1px solid var(--border);
+  }
+  .pill.installed { background: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.35); color: #86efac; }
+
   .toast {
-    position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--border);
-    padding: 10px 14px; border-radius: 10px; font-size: 13px; display: none; max-width: 400px; z-index: 50;
+    position: fixed; bottom: 18px; right: 18px; z-index: 60;
+    background: #121826; border: 1px solid var(--border-hi);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .55);
+    padding: 10px 16px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    display: none; max-width: 420px;
   }
-  input[type="range"] { width: 145px; accent-color: var(--accent); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px; color: #cbd5e1;
+    background: #090c13; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--border);
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1><span id="connDot" class="dot"></span> Knomi-USB Config Studio <span id="unsavedBadge" class="unsaved-badge">Unsaved edits</span></h1>
-    <div id="portControls" class="row">
-      <select id="portSelect"></select>
-      <button onclick="loadFullState(true)">Refresh</button>
-      <button id="btnConnect" class="primary" onclick="toggleConnect()">Connect USB-C</button>
+    <div class="brand">
+      <span class="brand-title"><span id="connDot" class="dot"></span> KNOMI-USB</span>
+      <span id="hwInfo" class="meta-pill">Connecting...</span>
+      <span id="unsavedBadge" class="unsaved-badge">Unsaved</span>
     </div>
-    <div id="hwInfo" class="slot-meta">Checking...</div>
+    <div class="row">
+      <span id="klipperPill" class="meta-pill klip" style="display:none;">Klipper: --</span>
+      <div id="portControls" class="row">
+        <select id="portSelect"></select>
+        <button id="btnConnect" class="primary" onclick="toggleConnect()">Connect USB-C</button>
+      </div>
+      <button class="ghost xs" onclick="loadFullState(true)">Refresh</button>
+    </div>
   </header>
 
-  <div id="klipperBanner" class="klipper-banner">
-    <div style="display:flex; flex-direction:column; gap:4px;">
-      <div id="klipperInfo">Klipper UDS: --</div>
-      <div id="klipperTelem" class="slot-meta">--</div>
+  <div id="jobBanner" class="job-banner">
+    <div class="row-between">
+      <span id="uploadMsg" style="font-size:12.5px; font-weight:600; color:var(--text);"></span>
+      <span id="uploadPct" class="meta-pill" style="display:none;">0%</span>
     </div>
-    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-      <span id="capPills" class="row" style="gap:4px;"></span>
-      <label style="font-size:12px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; background:#141a2b; padding:5px 9px; border-radius:8px; border:1px solid var(--border);">
-        <input type="checkbox" id="chkControlEnabled" checked onchange="toggleControlMode(this.checked)" />
-        <span>Touch Printer Control</span>
-      </label>
-    </div>
+    <div id="upBarWrap" class="bar" style="display:none;"><div id="upBar" style="width:0%"></div></div>
   </div>
 
-  <div class="grid">
-    <!-- Column 1: Interactive Live Display Simulator -->
-    <div class="card">
-      <h2>Interactive Display Preview</h2>
+  <div class="layout">
+    <!-- Left Sticky Display Twin Stage -->
+    <div class="card stage-card">
+      <div class="sec-title">
+        <span>Live Display Twin</span>
+        <span id="stageBlBadge" class="pill">BL 16</span>
+      </div>
       <div class="bezel-wrap">
-        <div class="bezel" title="Click screen to cycle pages (simulates touch tap)" onclick="cycleSimPage()">
+        <div class="bezel" title="Click screen to cycle pages" onclick="cycleSimPage()">
           <div class="screen-clip" id="screenClip">
             <canvas id="simCanvas" width="240" height="240"></canvas>
-            <img id="gifPreviewImg" alt="Local GIF preview" />
+            <img id="gifPreviewImg" alt="GIF preview" />
           </div>
         </div>
-        <div class="slot-meta" style="text-align:center;">Live browser preview of your edits before applying. Click round display to cycle pages.</div>
-        <div class="row" style="justify-content:center; gap:5px;">
-          <button id="tabP0" class="xs active-tab" onclick="setSimPage(0)">Home</button>
-          <button id="tabP1" class="xs" onclick="setSimPage(1)">Temps</button>
-          <button id="tabP2" class="xs" onclick="setSimPage(2)">Extrude</button>
-          <button id="tabP3" class="xs" onclick="setSimPage(3)">Move</button>
-          <button id="tabP4" class="xs" onclick="setSimPage(4)">Settings</button>
-          <button id="tabP5" class="xs" onclick="setSimPage(5)">Pro</button>
+
+        <div class="seg neutral compact full" role="tablist" aria-label="Simulator pages">
+          <button id="tabP0" class="active" onclick="setSimPage(0)">Home</button>
+          <button id="tabP1" onclick="setSimPage(1)">Temps</button>
+          <button id="tabP2" onclick="setSimPage(2)">Ext</button>
+          <button id="tabP3" onclick="setSimPage(3)">Move</button>
+          <button id="tabP4" onclick="setSimPage(4)">Set</button>
+          <button id="tabP5" onclick="setSimPage(5)">Pro</button>
         </div>
-        <div class="field" style="width:100%; margin:4px 0;">
-          <label>Simulate State</label>
-          <select id="simStateSel" onchange="onSimStateChange()">
+
+        <div class="row-between" style="width:100%;">
+          <span style="font-size:12px; color:var(--muted);">Preview State</span>
+          <select id="simStateSel" onchange="onSimStateChange()" style="flex:1; max-width:190px; padding:5px 10px; font-size:12px;">
             <option value="standby">Standby (Eyes / GIF)</option>
             <option value="heating_nozzle">Heating Nozzle</option>
             <option value="heating_bed">Heating Bed</option>
@@ -931,184 +1164,297 @@ HTML_PAGE = r"""<!doctype html>
             <option value="complete">Complete</option>
             <option value="error">Shutdown / Error</option>
             <option value="stale">Stale (&gt;1.5 s)</option>
+            <option value="idle">Idle (Dim / Sleep)</option>
           </select>
         </div>
+
         <div class="row" style="width:100%; justify-content:center;">
-          <button id="btnPushPreview" onclick="pushSelectedPreview()">Preview on Physical Screen (8s)</button>
-          <button id="btnLiveKlipper" onclick="clearPreview()" style="display:none;">Back to Live Klipper</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Column 2: Theme & Display Settings + Save/Share Presets -->
-    <div style="display:flex; flex-direction:column; gap:16px;">
-      <div class="card">
-        <h2>Theme &amp; Display Settings</h2>
-        <div class="colors">
-          <div class="color-box"><span>Accent</span><input type="color" id="cAccent" value="#C02F30" oninput="onDraftEdit()" /></div>
-          <div class="color-box"><span>Values</span><input type="color" id="cValue" value="#FFD164" oninput="onDraftEdit()" /></div>
-          <div class="color-box"><span>Bed</span><input type="color" id="cBed" value="#38BDF8" oninput="onDraftEdit()" /></div>
-          <div class="color-box"><span>Background</span><input type="color" id="cBg" value="#000000" oninput="onDraftEdit()" /></div>
+          <button class="xs ghost" id="btnPushPreview" onclick="pushSelectedPreview()">Test on Screen (8s)</button>
+          <button class="xs ghost" id="btnLiveKlipper" onclick="clearPreview()" style="display:none;">Live Klipper</button>
         </div>
 
-        <div class="field">
-          <label>Live Backlight (<span id="lblBl">16</span>/16)</label>
-          <input type="range" id="rBl" min="1" max="16" value="16" oninput="document.getElementById('lblBl').textContent=this.value; onDraftEdit()" />
-        </div>
-        <div class="field">
-          <label>Stale Backlight (<span id="lblStaleBl">10</span>/16)</label>
-          <input type="range" id="rStaleBl" min="1" max="16" value="10" oninput="document.getElementById('lblStaleBl').textContent=this.value; onDraftEdit()" />
-        </div>
-        <div class="field">
-          <label>Screen Rotation</label>
-          <select id="selRot" onchange="onDraftEdit()">
-            <option value="0">0° (Default)</option>
-            <option value="1">90°</option>
-            <option value="2">180°</option>
-            <option value="3">270°</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>Default Boot Page</label>
-          <select id="selPage" onchange="setSimPage(Number(this.value)); onDraftEdit()">
-            <option value="0">Page 0 — Home (GIFs / Eyes / Print)</option>
-            <option value="1">Page 1 — Temps (Interactive Orbs)</option>
-            <option value="2">Page 2 — Extrude</option>
-            <option value="3">Page 3 — Move &amp; Level</option>
-            <option value="4">Page 4 — Settings &amp; Info</option>
-            <option value="5">Page 5 — Pro Telemetry</option>
-          </select>
-        </div>
-        <div class="field">
-          <label><input type="checkbox" id="chkUseGifs" checked onchange="onDraftEdit()" /> Play installed GIFs on Auto page</label>
-        </div>
-        <div class="field">
-          <label><input type="checkbox" id="chkGifTemps" checked onchange="onDraftEdit()" /> Show N/B temps below standby GIF</label>
-        </div>
-        <div class="field">
-          <label><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /> Use printing.gif instead of 360° % gauge</label>
-        </div>
-        <div class="field">
-          <label>Idle Screen Sleep</label>
-          <select id="selSleep" onchange="onDraftEdit()">
-            <option value="0">Off (Always On)</option>
-            <option value="5">5 minutes</option>
-            <option value="10">10 minutes</option>
-            <option value="30">30 minutes</option>
-          </select>
-        </div>
-
-        <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
-          <div class="slot-meta" style="margin-bottom:6px; color:var(--gold); font-weight:600;">Touch Preheat Presets (Nozzle / Bed °C)</div>
-          <div class="field" style="margin:5px 0;">
-            <label>PLA</label>
-            <div class="row" style="gap:6px;">
-              <input type="number" id="prePlaNoz" min="0" max="320" value="210" style="width:68px;" oninput="onDraftEdit()" />
-              <span class="slot-meta">/</span>
-              <input type="number" id="prePlaBed" min="0" max="130" value="60" style="width:68px;" oninput="onDraftEdit()" />
-            </div>
-          </div>
-          <div class="field" style="margin:5px 0;">
-            <label>PETG</label>
-            <div class="row" style="gap:6px;">
-              <input type="number" id="prePetgNoz" min="0" max="320" value="240" style="width:68px;" oninput="onDraftEdit()" />
-              <span class="slot-meta">/</span>
-              <input type="number" id="prePetgBed" min="0" max="130" value="80" style="width:68px;" oninput="onDraftEdit()" />
-            </div>
-          </div>
-          <div class="field" style="margin:5px 0;">
-            <label>ABS</label>
-            <div class="row" style="gap:6px;">
-              <input type="number" id="preAbsNoz" min="0" max="320" value="255" style="width:68px;" oninput="onDraftEdit()" />
-              <span class="slot-meta">/</span>
-              <input type="number" id="preAbsBed" min="0" max="130" value="105" style="width:68px;" oninput="onDraftEdit()" />
-            </div>
-          </div>
-        </div>
-
-        <div class="row" style="margin-top:12px;">
+        <div class="stage-actions">
           <button class="primary" onclick="saveConfig()">Apply &amp; Save to Display</button>
-          <button class="danger" onclick="resetConfig()">Reset Defaults</button>
+          <button class="ghost" onclick="resetConfig()" title="Reset theme &amp; settings to defaults">Reset</button>
         </div>
-        <div class="row" style="margin-top:8px; padding-top:10px; border-top:1px solid var(--border);">
-          <button onclick="rebootDevice()">Reboot Display</button>
-          <button onclick="hardResetDevice()" title="Hardware CHIP_PU reset via USB RTS pin (works even if frozen)">Hard Reset (RTS)</button>
-          <button class="danger" onclick="factoryResetDevice()">Factory Reset</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>Save &amp; Share Presets</h2>
-        <div class="row">
-          <input type="text" id="presetName" placeholder="Preset name (e.g. Night Mode)" style="flex:1; min-width:140px;" />
-          <button class="primary" onclick="saveCurrentPreset()">Save Preset</button>
-        </div>
-        <div class="row" style="margin-top:8px;">
-          <button class="xs" onclick="copyDraftShareCode()">Copy Share Code</button>
-          <button class="xs" onclick="copyDraftShareUrl()">Copy Share Link</button>
-          <button class="xs" onclick="exportDraftJson()">Export .json</button>
-          <button class="xs" onclick="importFromPrompt()">Import Code</button>
-          <button class="xs" onclick="document.getElementById('presetFilePicker').click()">Import .json</button>
-        </div>
-        <div class="preset-list" id="presetList"></div>
       </div>
     </div>
 
-    <!-- Column 3: GIF Pack Manager -->
-    <div class="card">
-      <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-        <h2 style="margin:0;">Animated GIF Pack Manager</h2>
-        <button class="xs primary" id="btnRestoreDefaults" onclick="restoreDefaultPack()">Restore Default GIFs &amp; Setup</button>
-      </div>
-      <div class="slot-meta">
-        Upload any standard <code>240×240 .gif</code> (or LVGL <code>.c</code> GIF array) to a state slot over USB-C. Stored in 6.8 MB LittleFS flash and decoded in 8 MB PSRAM. Empty slots automatically use the vector UI.
-      </div>
-      <div class="bar"><div id="fsBar" style="width:0%"></div></div>
-      <div id="fsText" class="slot-meta">Flash storage: --</div>
-      <div id="packBox" style="margin-top:10px; padding:10px; background:#0b0f18; border:1px solid var(--border); border-radius:10px; display:none;">
-        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
-          <span style="font-size:12px; font-weight:600; color:var(--text);">GIF Packs</span>
-          <span id="packMeta" class="slot-meta"></span>
-        </div>
-        <div class="row" style="gap:6px;">
-          <select id="packSelect" style="flex:1; min-width:120px;" onchange="onPackSelectChange()"></select>
-          <button class="xs" onclick="previewSelectedPack()">Preview</button>
-          <button class="xs primary" id="btnInstallPack" onclick="installSelectedPack()">Install Pack</button>
-        </div>
-        <div id="packDesc" class="slot-meta" style="margin-top:5px;"></div>
-      </div>
-      <div id="upBarWrap" style="display:none; margin-top:8px;">
-        <div class="bar"><div id="upBar" style="width:0%; background:#22c55e;"></div></div>
-      </div>
-      <div id="uploadMsg" class="slot-meta" style="color:var(--gold); margin-top:4px; min-height:18px;"></div>
-      <div class="slot-list" id="slotList"></div>
-
-      <div style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border);">
-        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
-          <h2 style="margin:0;">Firmware Update (.bin)</h2>
-          <button class="xs" id="btnFwUpload" onclick="pickFirmwareUpload()">Upload .bin</button>
-        </div>
-        <div class="slot-meta" id="fwHint">
-          Flashes <code>app0</code> at <code>0x10000</code> via host <code>esptool</code> (preserves installed GIFs and settings).
-        </div>
+    <!-- Right Tabbed Workspace -->
+    <div class="workspace">
+      <div class="seg full" role="tablist" aria-label="Studio sections">
+        <button id="navAppearance" class="active" onclick="setStudioTab('appearance')">Appearance</button>
+        <button id="navDisplay" onclick="setStudioTab('display')">Display</button>
+        <button id="navGifs" onclick="setStudioTab('gifs')">GIFs</button>
+        <button id="navSystem" onclick="setStudioTab('system')">System</button>
       </div>
 
-      <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
-        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
-          <h2 style="margin:0;">_KNOMI_STATUS Macro Helper</h2>
-          <button class="xs" onclick="copyKnomiMacro()">Copy Macro</button>
+      <!-- TAB 1: APPEARANCE -->
+      <div id="paneAppearance" class="tab-pane active">
+        <div class="card">
+          <div class="sec-title"><span>Theme Colors</span><span style="font-weight:500; letter-spacing:0; text-transform:none; color:var(--subtle);">Live preview updates instantly</span></div>
+          <div class="color-grid">
+            <label class="color-card" for="cAccent">
+              <div class="color-info">
+                <div class="color-swatch-wrap" id="swAccent"><input type="color" id="cAccent" value="#C02F30" oninput="onDraftEdit()" /></div>
+                <div>
+                  <div class="color-name">Primary</div>
+                  <div class="color-hint">Rings &amp; nozzle</div>
+                </div>
+              </div>
+              <span class="color-hex" id="hexAccent">#C02F30</span>
+            </label>
+
+            <label class="color-card" for="cBed">
+              <div class="color-info">
+                <div class="color-swatch-wrap" id="swBed"><input type="color" id="cBed" value="#38BDF8" oninput="onDraftEdit()" /></div>
+                <div>
+                  <div class="color-name">Secondary</div>
+                  <div class="color-hint">Bed &amp; retract</div>
+                </div>
+              </div>
+              <span class="color-hex" id="hexBed">#38BDF8</span>
+            </label>
+
+            <label class="color-card" for="cValue">
+              <div class="color-info">
+                <div class="color-swatch-wrap" id="swValue"><input type="color" id="cValue" value="#FFD164" oninput="onDraftEdit()" /></div>
+                <div>
+                  <div class="color-name">Values</div>
+                  <div class="color-hint">Numeric highlights</div>
+                </div>
+              </div>
+              <span class="color-hex" id="hexValue">#FFD164</span>
+            </label>
+
+            <label class="color-card" for="cBg">
+              <div class="color-info">
+                <div class="color-swatch-wrap" id="swBg"><input type="color" id="cBg" value="#000000" oninput="onDraftEdit()" /></div>
+                <div>
+                  <div class="color-name">Background</div>
+                  <div class="color-hint">Screen backdrop</div>
+                </div>
+              </div>
+              <span class="color-hex" id="hexBg">#000000</span>
+            </label>
+          </div>
         </div>
-        <div class="slot-meta">Add to <code>printer.cfg</code> to trigger homing / probing / QGL animations automatically.</div>
-        <details style="margin-top:6px;">
-          <summary class="slot-meta" style="cursor:pointer; color:var(--gold);">View snippet</summary>
-          <pre id="knomiMacroSnippet" style="margin:6px 0 0; padding:8px; background:#0b0f18; border:1px solid var(--border); border-radius:8px; font-size:11px; overflow-x:auto; color:#cbd5e1;">[gcode_macro _KNOMI_STATUS]
+
+        <div class="card">
+          <div class="sec-title"><span>Presets &amp; Sharing</span></div>
+          <div class="row">
+            <input type="text" id="presetName" placeholder="Preset name (e.g. Night Mode)" style="flex:1; min-width:160px;" />
+            <button class="primary" onclick="saveCurrentPreset()">Save Preset</button>
+          </div>
+          <div class="row" style="margin-top:9px;">
+            <button class="xs ghost" onclick="copyDraftShareCode()">Copy Code</button>
+            <button class="xs ghost" onclick="copyDraftShareUrl()">Copy Link</button>
+            <button class="xs ghost" onclick="importFromPrompt()">Import Code</button>
+            <button class="xs ghost" onclick="document.getElementById('presetFilePicker').click()">Import .json</button>
+            <button class="xs ghost" onclick="exportDraftJson()">Export .json</button>
+          </div>
+          <div class="preset-grid" id="presetList"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: DISPLAY -->
+      <div id="paneDisplay" class="tab-pane">
+        <div class="card">
+          <div class="sec-title"><span>Backlight &amp; Idle Power</span></div>
+
+          <div class="field">
+            <label>Live Backlight<span class="field-sub">Active brightness during normal use</span></label>
+            <div class="slider-wrap">
+              <input type="range" id="rBl" min="1" max="16" value="16" oninput="document.getElementById('lblBl').textContent=this.value+'/16'; onDraftEdit()" />
+              <span class="slider-val" id="lblBl">16/16</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Stale Backlight<span class="field-sub">Used when USB telemetry pauses &gt;1.5 s</span></label>
+            <div class="slider-wrap">
+              <input type="range" id="rStaleBl" min="1" max="16" value="10" oninput="document.getElementById('lblStaleBl').textContent=this.value+'/16'; onDraftEdit()" />
+              <span class="slider-val" id="lblStaleBl">10/16</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Idle Timeout<span class="field-sub">Wait before dimming or sleeping (never during prints)</span></label>
+            <select id="selSleep" onchange="onDraftEdit()">
+              <option value="0">Off (Always On)</option>
+              <option value="1">1 minute</option>
+              <option value="5">5 minutes</option>
+              <option value="10">10 minutes</option>
+              <option value="15">15 minutes</option>
+              <option value="30">30 minutes</option>
+              <option value="60">60 minutes</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Idle Mode<span class="field-sub">Long-press the SLP/DIM pill on screen to toggle</span></label>
+            <div class="seg neutral compact" role="radiogroup" aria-label="Idle mode">
+              <button type="button" id="btnIdleSleep" class="active" onclick="setIdleMode('sleep')">Sleep (Off)</button>
+              <button type="button" id="btnIdleDim" onclick="setIdleMode('dim')">Dim</button>
+            </div>
+          </div>
+
+          <div class="field" id="dimBlRow" style="display:none;">
+            <label>Dim Brightness<span class="field-sub">Backlight level while idle in Dim mode</span></label>
+            <div class="slider-wrap">
+              <input type="range" id="rDimBl" min="1" max="15" value="2" oninput="document.getElementById('lblDimBl').textContent=this.value+'/16'; onDraftEdit()" />
+              <span class="slider-val" id="lblDimBl">2/16</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>Orientation &amp; GIF Playback</span></div>
+
+          <div class="field">
+            <label>Screen Rotation</label>
+            <div class="seg neutral compact" id="rotSeg">
+              <button type="button" id="btnRot0" class="active" onclick="setRotation(0)">0°</button>
+              <button type="button" id="btnRot1" onclick="setRotation(1)">90°</button>
+              <button type="button" id="btnRot2" onclick="setRotation(2)">180°</button>
+              <button type="button" id="btnRot3" onclick="setRotation(3)">270°</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Default Boot Page</label>
+            <select id="selPage" onchange="setSimPage(Number(this.value)); onDraftEdit()">
+              <option value="0">Home (GIFs / Eyes / Print)</option>
+              <option value="1">Temps (Circular Dial)</option>
+              <option value="2">Extrude</option>
+              <option value="3">Move &amp; Level</option>
+              <option value="4">Settings &amp; Info</option>
+              <option value="5">Pro Telemetry</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Play installed GIFs on Home<span class="field-sub">Uses LittleFS GIFs when available, else vector eyes</span></label>
+            <label class="switch"><input type="checkbox" id="chkUseGifs" checked onchange="onDraftEdit()" /><span></span></label>
+          </div>
+
+          <div class="field">
+            <label>Show temp pill below standby GIF<span class="field-sub">Compact nozzle / bed readout over standby animation</span></label>
+            <label class="switch"><input type="checkbox" id="chkGifTemps" checked onchange="onDraftEdit()" /><span></span></label>
+          </div>
+
+          <div class="field">
+            <label>Use printing.gif over 360° gauge<span class="field-sub">Show custom printing animation during active jobs</span></label>
+            <label class="switch"><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /><span></span></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>Touch Preheat Presets</span><span style="font-weight:500; letter-spacing:0; text-transform:none; color:var(--subtle);">Nozzle / Bed (°C)</span></div>
+          <div class="preheat-grid">
+            <div class="preheat-card">
+              <div class="mat">PLA</div>
+              <div class="row" style="gap:6px; flex-wrap:nowrap;">
+                <input type="number" id="prePlaNoz" min="0" max="320" value="210" title="PLA nozzle °C" oninput="onDraftEdit()" />
+                <span class="sub-meta">/</span>
+                <input type="number" id="prePlaBed" min="0" max="130" value="60" title="PLA bed °C" oninput="onDraftEdit()" />
+              </div>
+            </div>
+            <div class="preheat-card">
+              <div class="mat">PETG</div>
+              <div class="row" style="gap:6px; flex-wrap:nowrap;">
+                <input type="number" id="prePetgNoz" min="0" max="320" value="240" title="PETG nozzle °C" oninput="onDraftEdit()" />
+                <span class="sub-meta">/</span>
+                <input type="number" id="prePetgBed" min="0" max="130" value="80" title="PETG bed °C" oninput="onDraftEdit()" />
+              </div>
+            </div>
+            <div class="preheat-card">
+              <div class="mat">ABS</div>
+              <div class="row" style="gap:6px; flex-wrap:nowrap;">
+                <input type="number" id="preAbsNoz" min="0" max="320" value="255" title="ABS nozzle °C" oninput="onDraftEdit()" />
+                <span class="sub-meta">/</span>
+                <input type="number" id="preAbsBed" min="0" max="130" value="105" title="ABS bed °C" oninput="onDraftEdit()" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: GIFs -->
+      <div id="paneGifs" class="tab-pane">
+        <div class="card">
+          <div class="sec-title">
+            <span>Storage &amp; Packs</span>
+            <button class="xs ghost" id="btnRestoreDefaults" onclick="restoreDefaultPack()">Restore Defaults</button>
+          </div>
+          <div id="fsText" class="sub-meta">Flash storage: connect display via USB-C</div>
+          <div class="bar" style="margin-bottom:14px;"><div id="fsBar" style="width:0%"></div></div>
+
+          <div id="packBox" class="pack-box" style="display:none;">
+            <div class="row-between" style="margin-bottom:8px;">
+              <span style="font-size:12.5px; font-weight:700;">GIF Packs</span>
+              <span id="packMeta" class="sub-meta"></span>
+            </div>
+            <div class="row" style="gap:8px;">
+              <select id="packSelect" style="flex:1; min-width:150px;" onchange="onPackSelectChange()"></select>
+              <button class="xs ghost" onclick="previewSelectedPack()">Preview</button>
+              <button class="xs primary" id="btnInstallPack" onclick="installSelectedPack()">Install Pack</button>
+            </div>
+            <div id="packDesc" class="sub-meta" style="margin-top:7px;"></div>
+          </div>
+
+          <div class="sec-title" style="margin-top:6px;"><span>State Slots</span><span style="font-weight:500; letter-spacing:0; text-transform:none; color:var(--subtle);">240×240 .gif or .c array</span></div>
+          <div class="slot-grid" id="slotList"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: SYSTEM -->
+      <div id="paneSystem" class="tab-pane">
+        <div class="card" id="klipperBanner" style="display:none;">
+          <div class="sec-title"><span>Klipper Bridge &amp; Safety</span></div>
+          <div id="klipperInfo" style="font-size:13.5px; font-weight:700; margin-bottom:4px;">Klipper UDS: --</div>
+          <div id="klipperTelem" class="sub-meta" style="margin-bottom:10px;">--</div>
+          <div id="capPills" class="row" style="gap:5px; margin-bottom:10px;"></div>
+          <div class="field" style="border-top:1px solid rgba(30,37,52,.55); padding-top:12px;">
+            <label>Touch Printer Control<span class="field-sub">Allow screen buttons to home, preheat, extrude, and control prints</span></label>
+            <label class="switch"><input type="checkbox" id="chkControlEnabled" checked onchange="toggleControlMode(this.checked)" /><span></span></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between" style="margin-bottom:6px;">
+            <span class="sec-title" style="margin:0;">Firmware Update (.bin)</span>
+            <button class="xs primary" id="btnFwUpload" onclick="pickFirmwareUpload()">Upload .bin</button>
+          </div>
+          <div class="sub-meta">Flashes <code>app0</code> at <code>0x10000</code> via host <code>esptool</code>. Installed GIFs and saved settings are preserved.</div>
+        </div>
+
+        <div class="card">
+          <div class="sec-title"><span>Device Maintenance</span></div>
+          <div class="row">
+            <button class="ghost" onclick="rebootDevice()">Reboot Display</button>
+            <button class="ghost" onclick="hardResetDevice()" title="Hardware CHIP_PU reset via USB RTS pin (works even if frozen)">Hard Reset (RTS)</button>
+            <button class="danger" onclick="factoryResetDevice()">Factory Reset</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between" style="margin-bottom:6px;">
+            <span class="sec-title" style="margin:0;">_KNOMI_STATUS Macro Helper</span>
+            <button class="xs ghost" onclick="copyKnomiMacro()">Copy Macro</button>
+          </div>
+          <div class="sub-meta">Add to <code>printer.cfg</code> to trigger homing, probing, and QGL animations automatically.</div>
+          <details style="margin-top:8px;">
+            <summary class="sub-meta" style="cursor:pointer; color:var(--text);">View snippet</summary>
+            <pre id="knomiMacroSnippet" style="margin:8px 0 0; padding:10px 12px; background:#080b11; border:1px solid var(--border); border-radius:10px; font-size:11.5px; overflow-x:auto; color:#cbd5e1;">[gcode_macro _KNOMI_STATUS]
 variable_homing: False
 variable_probing: False
 variable_qgling: False
 variable_heating_nozzle: False
 variable_heating_bed: False
 gcode:</pre>
-        </details>
+          </details>
+        </div>
       </div>
     </div>
   </div>
@@ -1125,6 +1471,8 @@ let embedded = false;
 let pendingSlot = null;
 let dirty = false;
 let simPage = 0;
+let idleMode = 'sleep';
+let rotationVal = 0;
 let localGifUrl = null;
 let installedGifs = {};
 let allPresets = [];
@@ -1150,6 +1498,99 @@ async function api(path, body) {
   return data;
 }
 
+function isLightHex(hex) {
+  const n = parseInt((hex || '#000000').replace('#',''), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return ((r * 299 + g * 587 + b * 114) / 1000) >= 145;
+}
+
+function isVeryDarkHex(hex) {
+  const n = parseInt((hex || '#000000').replace('#',''), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return ((r * 299 + g * 587 + b * 114) / 1000) < 35;
+}
+
+function hexToRgba(hex, a) {
+  const n = parseInt((hex || '#C02F30').replace('#',''), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function dimHexStr(hex, scale) {
+  const n = parseInt((hex || '#000000').replace('#',''), 16);
+  const r = Math.round(((n >> 16) & 255) * scale);
+  const g = Math.round(((n >> 8) & 255) * scale);
+  const b = Math.round((n & 255) * scale);
+  return `rgb(${r},${g},${b})`;
+}
+
+function hexDim(hex, scale) {
+  return dimHexStr(hex, scale);
+}
+
+function syncThemeTokens(cfg) {
+  const root = document.documentElement.style;
+  const p = isVeryDarkHex(cfg.accent) ? '#C02F30' : cfg.accent;
+  const pFg = isLightHex(p) ? '#0B0F17' : '#FFFFFF';
+  root.setProperty('--primary', p);
+  root.setProperty('--primary-fg', pFg);
+  root.setProperty('--primary-glow', hexToRgba(p, 0.24));
+  root.setProperty('--secondary', isVeryDarkHex(cfg.bed) ? '#38BDF8' : cfg.bed);
+
+  const pairs = [
+    ['Accent', cfg.accent],
+    ['Bed', cfg.bed],
+    ['Value', cfg.value],
+    ['Bg', cfg.bg],
+  ];
+  pairs.forEach(([k, hex]) => {
+    const sw = document.getElementById('sw' + k);
+    const hx = document.getElementById('hex' + k);
+    if (sw) sw.style.background = hex;
+    if (hx) hx.textContent = hex;
+  });
+
+  const blBadge = document.getElementById('stageBlBadge');
+  const st = document.getElementById('simStateSel').value;
+  if (blBadge) {
+    if (st === 'idle') blBadge.textContent = cfg.sleep_brightness > 0 ? `DIM ${cfg.sleep_brightness}` : 'SLEEP';
+    else if (st === 'stale') blBadge.textContent = `STALE ${cfg.stale_brightness}`;
+    else blBadge.textContent = `BL ${cfg.brightness}`;
+  }
+}
+
+function setStudioTab(tab) {
+  const map = {
+    appearance: ['navAppearance', 'paneAppearance'],
+    display: ['navDisplay', 'paneDisplay'],
+    gifs: ['navGifs', 'paneGifs'],
+    system: ['navSystem', 'paneSystem'],
+  };
+  Object.entries(map).forEach(([k, [navId, paneId]]) => {
+    document.getElementById(navId).classList.toggle('active', k === tab);
+    document.getElementById(paneId).classList.toggle('active', k === tab);
+  });
+}
+
+function setIdleMode(mode, markDirty = true) {
+  idleMode = (mode === 'dim') ? 'dim' : 'sleep';
+  document.getElementById('btnIdleSleep').classList.toggle('active', idleMode === 'sleep');
+  document.getElementById('btnIdleDim').classList.toggle('active', idleMode === 'dim');
+  document.getElementById('dimBlRow').style.display = (idleMode === 'dim') ? 'flex' : 'none';
+  if (markDirty) onDraftEdit();
+  else drawSimulator();
+}
+
+function setRotation(rot, markDirty = true) {
+  rotationVal = ((Number(rot) || 0) % 4 + 4) % 4;
+  for (let i = 0; i < 4; i++) {
+    const b = document.getElementById('btnRot' + i);
+    if (b) b.classList.toggle('active', i === rotationVal);
+  }
+  if (markDirty) onDraftEdit();
+  else drawSimulator();
+}
+
 function getDraft() {
   return {
     accent: document.getElementById('cAccent').value.toUpperCase(),
@@ -1158,9 +1599,10 @@ function getDraft() {
     bg: document.getElementById('cBg').value.toUpperCase(),
     brightness: Number(document.getElementById('rBl').value),
     stale_brightness: Number(document.getElementById('rStaleBl').value),
-    rotation: Number(document.getElementById('selRot').value),
+    rotation: rotationVal,
     default_page: Number(document.getElementById('selPage').value),
     sleep_min: Number(document.getElementById('selSleep').value || 0),
+    sleep_brightness: idleMode === 'dim' ? Number(document.getElementById('rDimBl').value || 2) : 0,
     use_gifs: document.getElementById('chkUseGifs').checked,
     gif_temps: document.getElementById('chkGifTemps').checked,
     print_gif: document.getElementById('chkPrintGif').checked,
@@ -1174,24 +1616,45 @@ function getDraft() {
 
 function applyConfigToForm(c, markDirty = false) {
   if (!c) return;
-  if (c.accent) document.getElementById('cAccent').value = c.accent;
+  const pri = c.accent || c.primary;
+  const sec = c.bed || c.secondary;
+  if (pri) document.getElementById('cAccent').value = pri;
   if (c.value) document.getElementById('cValue').value = c.value;
-  if (c.bed) document.getElementById('cBed').value = c.bed;
+  if (sec) document.getElementById('cBed').value = sec;
   if (c.bg) document.getElementById('cBg').value = c.bg;
   if (c.brightness !== undefined) {
     document.getElementById('rBl').value = c.brightness;
-    document.getElementById('lblBl').textContent = c.brightness;
+    document.getElementById('lblBl').textContent = c.brightness + '/16';
   }
   if (c.stale_brightness !== undefined) {
     document.getElementById('rStaleBl').value = c.stale_brightness;
-    document.getElementById('lblStaleBl').textContent = c.stale_brightness;
+    document.getElementById('lblStaleBl').textContent = c.stale_brightness + '/16';
   }
-  if (c.rotation !== undefined) document.getElementById('selRot').value = String(c.rotation);
+  if (c.rotation !== undefined) setRotation(c.rotation, false);
   if (c.default_page !== undefined) {
     document.getElementById('selPage').value = String(c.default_page);
     setSimPage(Number(c.default_page));
   }
-  if (c.sleep_min !== undefined) document.getElementById('selSleep').value = String(c.sleep_min);
+  if (c.sleep_min !== undefined) {
+    const sel = document.getElementById('selSleep');
+    const sv = String(c.sleep_min);
+    if (!Array.from(sel.options).some(o => o.value === sv)) {
+      const o = document.createElement('option');
+      o.value = sv; o.textContent = `${sv} minutes`;
+      sel.appendChild(o);
+    }
+    sel.value = sv;
+  }
+  if (c.sleep_brightness !== undefined) {
+    const sb = Number(c.sleep_brightness) || 0;
+    if (sb > 0) {
+      document.getElementById('rDimBl').value = String(Math.min(15, sb));
+      document.getElementById('lblDimBl').textContent = `${Math.min(15, sb)}/16`;
+      setIdleMode('dim', false);
+    } else {
+      setIdleMode('sleep', false);
+    }
+  }
   if (c.use_gifs !== undefined) document.getElementById('chkUseGifs').checked = !!c.use_gifs;
   if (c.gif_temps !== undefined) document.getElementById('chkGifTemps').checked = !!c.gif_temps;
   if (c.print_gif !== undefined) document.getElementById('chkPrintGif').checked = !!c.print_gif;
@@ -1237,7 +1700,7 @@ function setSimPage(p) {
   simPage = ((p % 6) + 6) % 6;
   for (let i = 0; i < 6; i++) {
     const el = document.getElementById('tabP' + i);
-    if (el) el.className = 'xs' + ((i === simPage) ? ' active-tab' : '');
+    if (el) el.classList.toggle('active', i === simPage);
   }
   drawSimulator();
 }
@@ -1245,36 +1708,21 @@ function setSimPage(p) {
 function cycleSimPage() { setSimPage((simPage + 1) % 6); }
 
 function onSimStateChange() {
-  if (localGifUrl) {
-    URL.revokeObjectURL(localGifUrl);
+  if (localGifUrl && document.getElementById('simStateSel').value !== 'standby') {
+    if (localGifUrl.startsWith('blob:')) URL.revokeObjectURL(localGifUrl);
     localGifUrl = null;
     document.getElementById('gifPreviewImg').style.display = 'none';
   }
   drawSimulator();
 }
 
-function isLightHex(hex) {
-  const n = parseInt((hex || '#000000').replace('#',''), 16);
-  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-  return ((r * 299 + g * 587 + b * 114) / 1000) >= 145;
-}
-
-function dimHexStr(hex, scale) {
-  const n = parseInt((hex || '#000000').replace('#',''), 16);
-  const r = Math.round(((n >> 16) & 255) * scale);
-  const g = Math.round(((n >> 8) & 255) * scale);
-  const b = Math.round((n & 255) * scale);
-  return `rgb(${r},${g},${b})`;
-}
-
-function hexDim(hex, scale) {
-  return dimHexStr(hex, scale);
-}
-
 function drawSimulator() {
   const cfg = getDraft();
+  syncThemeTokens(cfg);
+
   const st = document.getElementById('simStateSel').value;
   const isStale = (st === 'stale');
+  const isIdle = (st === 'idle');
   const canvas = document.getElementById('simCanvas');
   const ctx = canvas.getContext('2d');
   const now = performance.now();
@@ -1283,8 +1731,33 @@ function drawSimulator() {
   canvas.style.transform = `rotate(${deg}deg)`;
   const gifImg = document.getElementById('gifPreviewImg');
   gifImg.style.transform = `rotate(${deg}deg)`;
-  const activeBl = isStale ? cfg.stale_brightness : cfg.brightness;
-  document.getElementById('screenClip').style.filter = `brightness(${0.35 + (activeBl / 16) * 0.65})`;
+
+  if (isIdle && cfg.sleep_brightness === 0) {
+    gifImg.style.display = 'none';
+    document.getElementById('screenClip').style.filter = 'brightness(1)';
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 240, 240);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#334155';
+    ctx.font = '700 12px system-ui, sans-serif';
+    ctx.fillText('SLEEPING', 120, 113);
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '600 10px system-ui, sans-serif';
+    ctx.fillText('BACKLIGHT OFF', 120, 130);
+    ctx.restore();
+    return;
+  }
+
+  let filterVal = 1.0;
+  if (isIdle && cfg.sleep_brightness > 0) {
+    filterVal = 0.12 + (cfg.sleep_brightness / 16) * 0.55;
+  } else {
+    const activeBl = isStale ? cfg.stale_brightness : cfg.brightness;
+    filterVal = 0.35 + (activeBl / 16) * 0.65;
+  }
+  document.getElementById('screenClip').style.filter = `brightness(${filterVal.toFixed(2)})`;
 
   ctx.fillStyle = cfg.bg;
   ctx.fillRect(0, 0, 240, 240);
@@ -1297,7 +1770,6 @@ function drawSimulator() {
   const divider = isLight ? '#CBD5E1' : '#262E3D';
   const tickCol = isLight ? '#CBD5E1' : '#334155';
   const accCol  = (isLight && isLightHex(cfg.accent)) ? dimHexStr(cfg.accent, 0.55) : cfg.accent;
-  const valCol  = (isLight && isLightHex(cfg.value))  ? dimHexStr(cfg.value, 0.52)  : cfg.value;
   const bedCol  = (isLight && isLightHex(cfg.bed))    ? dimHexStr(cfg.bed, 0.55)    : cfg.bed;
   const accDk   = isLight ? '#E2E8F0' : '#1E2533';
   const bedDk   = isLight ? '#DBEAFE' : hexDim(cfg.bed, 0.25);
@@ -1345,7 +1817,6 @@ function drawSimulator() {
   const drawStealthVisor = (cx, cy, glanceX, expr, glowCol, eyeCol, glowOpa) => {
     ctx.save();
     ctx.translate(cx, cy);
-    // Temple lugs (slightly roomier 148x64 proportions)
     ctx.fillStyle = visorFill;
     ctx.strokeStyle = visorRim;
     ctx.lineWidth = 2;
@@ -1355,7 +1826,6 @@ function drawSimulator() {
     ctx.beginPath();
     ctx.moveTo(61, -11); ctx.lineTo(68, -13); ctx.lineTo(66, 6); ctx.lineTo(60, 9); ctx.closePath();
     ctx.fill(); ctx.stroke();
-    // Main visor contour
     ctx.beginPath();
     ctx.moveTo(0, -22);
     ctx.bezierCurveTo(31, -27, 56, -24, 57, -2);
@@ -1370,7 +1840,6 @@ function drawSimulator() {
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = visorRim;
     ctx.stroke();
-    // Distinct eye expressions per state
     [-31, 31].forEach((ex, idx) => {
       const side = idx === 0 ? -1 : 1;
       ctx.save();
@@ -1402,7 +1871,6 @@ function drawSimulator() {
         ctx.lineTo(-11 * side, 4.5);
         ctx.closePath(); ctx.fill();
       } else {
-        // standby dome
         ctx.beginPath();
         ctx.arc(0, 5, 14, Math.PI, 0, false);
         ctx.quadraticCurveTo(0, 1, -14, 5);
@@ -1458,7 +1926,7 @@ function drawSimulator() {
       }
     } else if (st === 'printing') {
       drawArc(105, 9, -90, 270, 0.62, accDk, accCol);
-      drawText('stealthburne', 120, 46, 11, muted, 600);
+      drawText('stealthburner', 120, 46, 11, muted, 600);
       drawText('62%', 120, 82, 46, txtCol, 700);
       drawRoundRect(77, 120, 86, 20, 10, cardBg, divider, 1);
       drawText('38m LEFT', 120, 130, 10, txtCol, 600);
@@ -1488,21 +1956,20 @@ function drawSimulator() {
       drawTicks(98, 60, -90, 360, 5, tickCol);
       drawArc(105, 4, -90, 270, isPaused ? 0.62 : 1.0, ringDk, ringCol, isStale ? 0.7 : pulse);
 
-      const blink = (!isStale && !isErr && !isPaused && !isDone && (now % 4200 > 4030 && now % 4200 < 4160));
-      const glance = (!isStale && !isErr && !isPaused) ? ([0,-5,0,5,0][Math.floor(now/2000)%5]) : 0;
-      const expr = (isStale || isPaused) ? 'sleepy' : (isErr ? 'error' : (isDone ? 'happy' : (blink ? 'blink' : 'standby')));
+      const blink = (!isIdle && !isStale && !isErr && !isPaused && !isDone && (now % 4200 > 4030 && now % 4200 < 4160));
+      const glance = (!isIdle && !isStale && !isErr && !isPaused) ? ([0,-5,0,5,0][Math.floor(now/2000)%5]) : 0;
+      const expr = (isStale || isPaused || isIdle) ? 'sleepy' : (isErr ? 'error' : (isDone ? 'happy' : (blink ? 'blink' : 'standby')));
       const glowCol = isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : (isPaused ? warnCol : accCol)));
       const eyeCol = isDone ? '#DCFCE7' : (isStale || isPaused ? '#FEF3C7' : (isErr ? '#FEE2E2' : '#FFE4E8'));
       drawStealthVisor(120, 106, glance, expr, glowCol, eyeCol, isStale ? 0.45 : (blink ? 0.25 : 0.75));
-      if (isStale || isErr || isDone || isPaused) {
-        const label = isStale ? 'STALE 3s' : (isErr ? 'SHUTDOWN' : (isDone ? 'COMPLETE' : 'PAUSED'));
-        drawText(label, 120, 150, 12, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : muted)), 700);
+      if (isIdle || isStale || isErr || isDone || isPaused) {
+        const label = isIdle ? `DIM ${cfg.sleep_brightness}/16` : (isStale ? 'STALE 3s' : (isErr ? 'SHUTDOWN' : (isDone ? 'COMPLETE' : 'PAUSED')));
+        drawText(label, 120, 150, 11.5, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : muted)), 700);
       }
       drawRoundRect(58, 163, 124, 22, 11, cardBg, divider, 1);
       drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 26°  B 24°  C 38°', 120, 174, 10.5, txtCol, 600, isStale ? 0.5 : 1);
     }
   } else if (simPage === 1) {
-    // AB-1 Full-Face 270° Circular Temp Dial (clean, no interior ticks)
     drawArc(104.5, 7, 135, 405, 215 / 320, accDk, accCol);
     drawRoundRect(63, 51, 114, 22, 11, cardBg, divider, 1);
     drawRoundRect(65, 53, 36, 18, 9, accCol);
@@ -1525,7 +1992,6 @@ function drawSimulator() {
     drawRoundRect(126, 164, 36, 36, 18, cardBg, divider, 1);
     drawText('✕', 144, 182, 14, txtCol, 700);
   } else if (simPage === 2) {
-    // AB-1 Extrude
     drawArc(105, 4, 212, 268, 1.0, null, bedCol);
     drawArc(105, 4, 272, 328, 1.0, null, accCol);
     drawRoundRect(43, 64, 34, 24, 12, cardBg, divider, 1);
@@ -1544,7 +2010,6 @@ function drawSimulator() {
     drawRoundRect(125, 168, 54, 24, 12, cardBg, divider, 1);
     drawText('LOAD', 152, 180, 9.5, txtCol, 600);
   } else if (simPage === 3) {
-    // AB-1 Curved Radial Move & Level Hub
     const drawSector = (a0Deg, a1Deg) => {
       const a0 = (a0Deg * Math.PI) / 180, a1 = (a1Deg * Math.PI) / 180;
       ctx.save();
@@ -1572,7 +2037,6 @@ function drawSimulator() {
     drawText('⌂', 120, 111, 20, '#FFFFFF', 700);
     drawText('HOME', 120, 134, 11, '#FFFFFF', 700);
   } else if (simPage === 4) {
-    // AB-1 Settings (de-crowded)
     drawArc(107.5, 3, -90, 270, 1.0, accDk, divider);
     drawText('SETTINGS', 120, 40, 11, muted, 700);
     drawRoundRect(45, 58, 34, 28, 14, cardBg, divider, 1);
@@ -1585,13 +2049,14 @@ function drawSimulator() {
     drawRoundRect(124, 95, 72, 30, 15, cardBg, divider, 1);
     drawText(cfg.use_gifs ? 'GIF ON' : 'GIF OFF', 160, 110, 11, txtCol, 600);
     drawRoundRect(44, 133, 72, 30, 15, cardBg, divider, 1);
-    drawText(cfg.sleep_min ? `SLP ${cfg.sleep_min}m` : 'SLP OFF', 80, 148, 11, txtCol, 600);
+    const dimMode = cfg.sleep_brightness > 0;
+    const pwrTxt = cfg.sleep_min ? `${dimMode ? 'DIM' : 'SLP'} ${cfg.sleep_min}m` : (dimMode ? 'DIM OFF' : 'SLP OFF');
+    drawText(pwrTxt, 80, 148, 11, txtCol, 600);
     drawRoundRect(124, 133, 72, 30, 15, cardBg, divider, 1);
     drawText('INFO', 160, 148, 11, txtCol, 600);
     drawRoundRect(82, 173, 76, 26, 13, cardBg, divider, 1);
     drawText('REBOOT', 120, 186, 10, txtCol, 600);
   } else {
-    // Page 5: Pro Telemetry (aligned headers, top badge clears outer arc)
     drawArc(104.5, 7, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
     drawRoundRect(79, 36, 82, 18, 9, isStale ? '#3B2306' : cardBg, isStale ? warnCol : divider, 1);
     drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 45, 9.5, isStale ? warnCol : txtCol, 700);
@@ -1626,19 +2091,20 @@ function renderPresets(presets) {
     const c = p.config || {};
     const row = document.createElement('div');
     row.className = 'preset-row';
+    const safeName = p.name.replace(/'/g, '');
     row.innerHTML = `
-      <div class="row" style="gap:7px;">
+      <div class="row" style="gap:8px; min-width:0; flex:1; flex-wrap:nowrap;">
         <span class="swatches">
           <span style="background:${c.accent||'#C02F30'}"></span>
-          <span style="background:${c.value||'#FFD164'}"></span>
           <span style="background:${c.bed||'#38BDF8'}"></span>
+          <span style="background:${c.value||'#FFD164'}"></span>
           <span style="background:${c.bg||'#000000'}"></span>
         </span>
-        <span class="slot-name">${p.name}</span>
+        <span class="preset-title">${p.name}</span>
       </div>
-      <div class="row" style="gap:5px;">
-        <button class="xs" onclick="loadPresetById('${p.id}')">Preview</button>
-        <button class="xs" onclick="copyText('${p.share_code}', 'Copied share code for ${p.name.replace(/'/g,'')}')">Share</button>
+      <div class="row" style="gap:4px; flex-shrink:0;">
+        <button class="xs ghost" onclick="loadPresetById('${p.id}')">Use</button>
+        <button class="xs ghost" onclick="copyText('${p.share_code}', 'Copied code for ${safeName}')">Share</button>
         ${p.builtin ? '' : `<button class="xs danger" onclick="deletePreset('${p.id}')">Del</button>`}
       </div>`;
     root.appendChild(row);
@@ -1649,7 +2115,7 @@ function loadPresetById(id) {
   const p = allPresets.find(x => x.id === id);
   if (!p) return;
   applyConfigToForm(p.config, true);
-  toast(`Loaded "${p.name}" into preview — click Apply & Save to push to display`);
+  toast(`Loaded "${p.name}" — click Apply & Save to push to display`);
 }
 
 async function saveCurrentPreset() {
@@ -1718,7 +2184,7 @@ async function copyDraftShareCode() {
   try {
     const name = document.getElementById('presetName').value.trim() || 'Custom Theme';
     const res = await api('/api/presets/encode', { name, config: getDraft() });
-    await copyText(res.share_code, 'Copied KNOMI1 share code to clipboard!');
+    await copyText(res.share_code, 'Copied share code to clipboard!');
   } catch (e) { toast('Error: ' + e.message); }
 }
 
@@ -1727,7 +2193,7 @@ async function copyDraftShareUrl() {
     const name = document.getElementById('presetName').value.trim() || 'Custom Theme';
     const res = await api('/api/presets/encode', { name, config: getDraft() });
     const url = `${window.location.origin}/?preset=${encodeURIComponent(res.share_code)}`;
-    await copyText(url, 'Copied shareable Studio link to clipboard!');
+    await copyText(url, 'Copied share link to clipboard!');
   } catch (e) { toast('Error: ' + e.message); }
 }
 
@@ -1746,7 +2212,7 @@ function exportDraftJson() {
 async function importPresetPayload(payload, saveToHost = true) {
   const res = await api('/api/presets/import', { payload, save: saveToHost });
   applyConfigToForm(res.config, true);
-  toast(`Imported "${res.name}" — previewing now (click Apply & Save to push to display)`);
+  toast(`Imported "${res.name}" — click Apply & Save to push to display`);
   if (saveToHost) await loadFullState(false);
 }
 
@@ -1766,26 +2232,63 @@ document.getElementById('presetFilePicker').addEventListener('change', async (ev
   ev.target.value = '';
 });
 
+function showJobBanner(msg, state = 'running', pct = null) {
+  const banner = document.getElementById('jobBanner');
+  const msgEl = document.getElementById('uploadMsg');
+  const pctEl = document.getElementById('uploadPct');
+  const barWrap = document.getElementById('upBarWrap');
+  const bar = document.getElementById('upBar');
+  banner.style.display = 'block';
+  banner.className = 'job-banner' + (state === 'error' ? ' err' : (state === 'done' ? ' ok' : ''));
+  msgEl.style.color = state === 'error' ? '#fca5a5' : (state === 'done' ? '#86efac' : '#f8fafc');
+  msgEl.textContent = msg;
+  if (pct !== null) {
+    barWrap.style.display = 'block';
+    barWrap.className = 'bar' + (state === 'done' ? ' ok' : '');
+    bar.style.width = pct + '%';
+    pctEl.style.display = 'inline-block';
+    pctEl.textContent = pct + '%';
+  } else {
+    barWrap.style.display = 'none';
+    pctEl.style.display = 'none';
+  }
+}
+
 function renderTelemetryOnly(s) {
   connected = !!s.connected;
   embedded = !!s.embedded;
   document.getElementById('connDot').className = 'dot' + (connected ? ' on' : '');
-  document.getElementById('btnLiveKlipper').style.display = embedded ? 'inline-block' : 'none';
+  document.getElementById('btnLiveKlipper').style.display = embedded ? 'inline-flex' : 'none';
+
+  const fw = (s.heartbeat && s.heartbeat.fw) ? `v${s.heartbeat.fw}` : (connected ? 'Online' : 'Offline');
+  document.getElementById('hwInfo').textContent = connected
+    ? `${s.port} • ${fw} • ok ${s.heartbeat?.ok ?? 0}`
+    : (embedded ? `Waiting (${s.port || '1a86:7522'})` : 'Disconnected');
 
   if (embedded) {
     const kb = document.getElementById('klipperBanner');
-    kb.style.display = 'flex';
+    kb.style.display = 'block';
     const k = s.klipper || {};
+    const t = k.telemetry || {};
+    const kp = document.getElementById('klipperPill');
+    kp.style.display = 'inline-block';
+    if (k.connected && t.st) {
+      kp.textContent = `${k.app || 'Klipper'} • N ${t.nt}° / B ${t.bt}° • ${t.st}`;
+    } else if (k.connected) {
+      kp.textContent = `${k.app || 'Klipper'} • connected`;
+    } else {
+      kp.textContent = 'Klipper offline';
+    }
+
     document.getElementById('klipperInfo').textContent =
       k.connected
-        ? `Klipper UDS Connected (${k.app || 'Klipper'} ${k.version || ''} on ${k.hostname || 'host'})`
-        : `Klipper UDS Disconnected (${k.socket || 'searching...'})`;
-    const t = k.telemetry || {};
+        ? `Connected (${k.app || 'Klipper'} ${k.version || ''} on ${k.hostname || 'host'})`
+        : `Disconnected (${k.socket || 'searching...'})`;
     const chmTxt = (t.ct !== undefined)
-      ? ` • Chamber: ${t.ct}°${t.ctg !== undefined ? '/' + t.ctg + '°C' : 'C'}`
+      ? ` • Chamber ${t.ct}°${t.ctg !== undefined ? '/' + t.ctg + '°C' : 'C'}`
       : '';
     document.getElementById('klipperTelem').textContent = t.st
-      ? `State: ${t.st} • Nozzle: ${t.nt}°/${t.ntg}°C • Bed: ${t.bt}°/${t.btg}°C${chmTxt} • Speed: ${t.v} mm/s • Accel: ${t.a}`
+      ? `State: ${t.st} • Nozzle ${t.nt}°/${t.ntg}°C • Bed ${t.bt}°/${t.btg}°C${chmTxt} • ${t.v} mm/s`
       : 'Waiting for Klipper telemetry...';
     const chk = document.getElementById('chkControlEnabled');
     if (chk && s.control_enabled !== undefined) chk.checked = !!s.control_enabled;
@@ -1803,14 +2306,7 @@ function renderTelemetryOnly(s) {
     }
   }
 
-  const fw = (s.heartbeat && s.heartbeat.fw) ? `FW v${s.heartbeat.fw}` : (connected ? 'Connected' : 'Waiting');
-  document.getElementById('hwInfo').textContent = connected
-    ? `${s.port} • ${fw} • ok:${s.heartbeat?.ok ?? 0} bad:${s.heartbeat?.bad ?? 0}`
-    : (embedded ? `Waiting for USB-C (${s.port || '1a86:7522'})...` : 'Disconnected');
-
   const up = s.upload || {};
-  const upWrap = document.getElementById('upBarWrap');
-  const msgEl = document.getElementById('uploadMsg');
   const restoreBtn = document.getElementById('btnRestoreDefaults');
   if (restoreBtn) restoreBtn.disabled = !connected || !!up.busy;
   const packBtn = document.getElementById('btnInstallPack');
@@ -1818,22 +2314,15 @@ function renderTelemetryOnly(s) {
 
   if (up.busy) {
     const pct = up.total > 0 ? Math.min(100, Math.round((up.done / up.total) * 100)) : 0;
-    upWrap.style.display = 'block';
-    document.getElementById('upBar').style.width = pct + '%';
-    msgEl.style.color = 'var(--gold)';
-    msgEl.textContent = up.message || `Uploading ${up.slot}.gif (${pct}%)...`;
-  } else {
-    upWrap.style.display = 'none';
-    if (up.job_id && up.job_id !== seenJobId && (up.state === 'done' || up.state === 'error')) {
-      seenJobId = up.job_id;
-      if (activeJobTimer) { clearInterval(activeJobTimer); activeJobTimer = null; }
-      msgEl.style.color = (up.state === 'error') ? '#f87171' : '#86efac';
-      msgEl.textContent = up.message || '';
-      toast(up.message || (up.state === 'done' ? 'Done!' : 'Upload failed'));
-      if (up.state === 'done') {
-        if (up.slot === 'defaults') setDirty(false);
-        loadFullState(true);
-      }
+    showJobBanner(up.message || `Uploading ${up.slot}.gif...`, 'running', pct);
+  } else if (up.job_id && up.job_id !== seenJobId && (up.state === 'done' || up.state === 'error')) {
+    seenJobId = up.job_id;
+    if (activeJobTimer) { clearInterval(activeJobTimer); activeJobTimer = null; }
+    showJobBanner(up.message || (up.state === 'done' ? 'Done!' : 'Failed'), up.state, up.state === 'done' ? 100 : null);
+    toast(up.message || (up.state === 'done' ? 'Done!' : 'Upload failed'));
+    if (up.state === 'done') {
+      if (up.slot === 'defaults') setDirty(false);
+      loadFullState(true);
     }
   }
 }
@@ -1870,13 +2359,14 @@ function previewSelectedPack() {
   const sel = document.getElementById('packSelect');
   const p = allPacks.find(x => x.id === (sel ? sel.value : ''));
   if (!p || !p.preview_slot) return toast('No preview GIF available');
+  document.getElementById('simStateSel').value = 'standby';
   setSimPage(0);
   if (localGifUrl && localGifUrl.startsWith('blob:')) URL.revokeObjectURL(localGifUrl);
   localGifUrl = `/api/packs/preview/${encodeURIComponent(p.id)}/${encodeURIComponent(p.preview_slot)}?t=${Date.now()}`;
   const img = document.getElementById('gifPreviewImg');
   img.src = localGifUrl;
   img.style.display = 'block';
-  toast(`Previewing "${p.name}" (${p.preview_slot}.gif) in simulator`);
+  toast(`Previewing "${p.name}" (${p.preview_slot}.gif)`);
 }
 
 async function installSelectedPack() {
@@ -1892,6 +2382,7 @@ async function installSelectedPack() {
     pollTelemetry();
     toast(`Installing "${p.name}" over USB-C...`);
   } catch (e) {
+    showJobBanner('Pack install failed: ' + e.message, 'error', null);
     toast('Pack install failed: ' + e.message);
   }
 }
@@ -1901,9 +2392,11 @@ function renderFullState(s) {
   if (s.presets) renderPresets(s.presets);
   if (s.packs) renderPacks(s.packs);
 
+  const pc = document.getElementById('portControls');
   if (embedded) {
-    document.getElementById('portControls').innerHTML = `<button onclick="loadFullState(true)">Refresh</button>`;
+    if (pc) pc.style.display = 'none';
   } else {
+    if (pc) pc.style.display = 'flex';
     document.getElementById('btnConnect').textContent = connected ? 'Disconnect' : 'Connect USB-C';
     document.getElementById('btnConnect').className = connected ? 'danger' : 'primary';
     const sel = document.getElementById('portSelect');
@@ -1938,7 +2431,7 @@ function renderFullState(s) {
   const pct = Math.min(100, Math.round((used / total) * 100));
   document.getElementById('fsBar').style.width = pct + '%';
   document.getElementById('fsText').textContent =
-    `LittleFS: ${(used/1024).toFixed(0)} KB / ${(total/1024).toFixed(0)} KB used (${pct}%) • PSRAM: ${((g.psram||0)/(1024*1024)).toFixed(0)} MB`;
+    `LittleFS ${(used/1024).toFixed(0)} / ${(total/1024).toFixed(0)} KB (${pct}%) • PSRAM ${((g.psram||0)/(1024*1024)).toFixed(0)} MB`;
 
   installedGifs = {};
   (g.files || []).forEach(f => installedGifs[f.n] = f.s);
@@ -1957,12 +2450,10 @@ function renderSlots(slots, files) {
     const row = document.createElement('div');
     row.className = 'slot-row';
     row.innerHTML = `
-      <div>
-        <div class="slot-name">${slot}.gif <span class="pill ${sz ? 'installed' : ''}">${sz ? (sz/1024).toFixed(1)+' KB' : 'vector UI'}</span></div>
-      </div>
-      <div class="row">
-        <button ${connected?'':'disabled'} onclick="pickUpload('${slot}')">Upload .gif / .c</button>
-        ${sz ? `<button class="danger" ${connected?'':'disabled'} onclick="delGif('${slot}')">Delete</button>` : ''}
+      <div class="slot-name">${slot} <span class="pill ${sz ? 'installed' : ''}">${sz ? (sz/1024).toFixed(1)+' KB' : 'vector'}</span></div>
+      <div class="row" style="gap:5px; flex-shrink:0;">
+        <button class="xs ghost" ${connected?'':'disabled'} onclick="pickUpload('${slot}')">Upload</button>
+        ${sz ? `<button class="xs danger" ${connected?'':'disabled'} onclick="delGif('${slot}')">Del</button>` : ''}
       </div>`;
     root.appendChild(row);
   });
@@ -1988,7 +2479,7 @@ async function toggleConnect() {
     if (connected) {
       await api('/api/disconnect', {});
       setDirty(false);
-      toast('Disconnected cleanly (no reset)');
+      toast('Disconnected cleanly');
     } else {
       const port = document.getElementById('portSelect').value;
       await api('/api/connect', { port });
@@ -2051,7 +2542,7 @@ async function factoryResetDevice() {
 async function pushSelectedPreview() {
   if (!connected) return toast('Display is not connected');
   const st = document.getElementById('simStateSel').value;
-  if (st === 'stale') return toast('Stale state is triggered automatically when USB signal stops >1.5s');
+  if (st === 'stale' || st === 'idle') return toast('That state is triggered automatically on the display');
   try {
     await api('/api/preview', { preset: st });
     toast('Previewing ' + st + ' on physical screen (8s)');
@@ -2076,19 +2567,18 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
   const bytes = new Uint8Array(buf);
 
   if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
-    if (localGifUrl) URL.revokeObjectURL(localGifUrl);
+    if (localGifUrl && localGifUrl.startsWith('blob:')) URL.revokeObjectURL(localGifUrl);
     localGifUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/gif' }));
     document.getElementById('gifPreviewImg').src = localGifUrl;
+    document.getElementById('simStateSel').value = 'standby';
     setSimPage(0);
   }
   if (bytes.length > 8 * 1024 * 1024) {
-    toast(`Source file too large (${(bytes.length/1024/1024).toFixed(1)} MB; max 8 MB before auto-resize)`);
+    toast(`Source file too large (${(bytes.length/1024/1024).toFixed(1)} MB; max 8 MB)`);
     return;
   }
 
-  const msg = document.getElementById('uploadMsg');
-  msg.style.color = 'var(--gold)';
-  msg.textContent = `Optimizing & sending ${file.name} (${(bytes.length/1024).toFixed(1)} KB)...`;
+  showJobBanner(`Optimizing & sending ${file.name} (${(bytes.length/1024).toFixed(1)} KB)...`, 'running', 0);
   try {
     const url = `/api/gifs/upload?slot=${encodeURIComponent(pendingSlot)}&filename=${encodeURIComponent(file.name)}`;
     const r = await fetch(url, {
@@ -2103,26 +2593,22 @@ document.getElementById('filePicker').addEventListener('change', async (ev) => {
     activeJobTimer = setInterval(pollTelemetry, 400);
     pollTelemetry();
   } catch (e) {
-    msg.style.color = '#f87171';
-    msg.textContent = 'Upload failed: ' + e.message;
+    showJobBanner('Upload failed: ' + e.message, 'error', null);
     toast('Upload failed: ' + e.message);
   }
 });
 
 async function restoreDefaultPack() {
   if (!connected) return toast('Display is not connected');
-  if (!confirm('Reset display theme/settings to defaults and install the built-in default animated GIF pack?')) return;
-  const msg = document.getElementById('uploadMsg');
-  msg.style.color = 'var(--gold)';
-  msg.textContent = 'Starting default GIFs & setup restore...';
+  if (!confirm('Reset display theme/settings to defaults and install the default Stealth Visor GIF pack?')) return;
+  showJobBanner('Starting default GIFs & setup restore...', 'running', 0);
   try {
     await api('/api/device/restore-defaults', {});
     if (activeJobTimer) clearInterval(activeJobTimer);
     activeJobTimer = setInterval(pollTelemetry, 400);
     pollTelemetry();
   } catch (e) {
-    msg.style.color = '#f87171';
-    msg.textContent = 'Restore failed: ' + e.message;
+    showJobBanner('Restore failed: ' + e.message, 'error', null);
     toast('Restore failed: ' + e.message);
   }
 }
@@ -2150,9 +2636,7 @@ document.getElementById('fwPicker').addEventListener('change', async (ev) => {
   }
   if (!confirm(`Flash ${file.name} (${(file.size/1024).toFixed(0)} KB) to the KNOMI V2?\n\nInstalled GIFs and settings are preserved. Klipper prints are unaffected.`)) return;
   const buf = await file.arrayBuffer();
-  const msg = document.getElementById('uploadMsg');
-  msg.style.color = 'var(--gold)';
-  msg.textContent = `Uploading ${file.name} to host flasher...`;
+  showJobBanner(`Uploading ${file.name} to host flasher...`, 'running', 0);
   try {
     const r = await fetch(`/api/firmware/upload?filename=${encodeURIComponent(file.name)}`, {
       method: 'POST',
@@ -2166,8 +2650,7 @@ document.getElementById('fwPicker').addEventListener('change', async (ev) => {
     activeJobTimer = setInterval(pollTelemetry, 400);
     pollTelemetry();
   } catch (e) {
-    msg.style.color = '#f87171';
-    msg.textContent = 'Flash failed: ' + e.message;
+    showJobBanner('Flash failed: ' + e.message, 'error', null);
     toast('Flash failed: ' + e.message);
   }
 });
@@ -2184,8 +2667,8 @@ gcode:`;
   copyText(macro, 'Copied _KNOMI_STATUS macro snippet!');
 }
 
-// Check if page was opened with a shared preset link (?preset=KNOMI1:...)
 (async function init() {
+  syncThemeTokens(getDraft());
   await loadFullState(false);
   const params = new URLSearchParams(window.location.search);
   const shared = params.get('preset');

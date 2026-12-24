@@ -158,6 +158,7 @@ lv_obj_t *g_set_bl_val   = nullptr;
 lv_obj_t *g_set_lbl_rot  = nullptr;
 lv_obj_t *g_set_lbl_gif  = nullptr;
 lv_obj_t *g_set_lbl_slp  = nullptr;
+bool      g_slp_long_pressed = false;
 
 // --- Overlay: Print Control ---
 lv_obj_t *g_ov_prt_layer     = nullptr;
@@ -831,8 +832,9 @@ void refresh_p4_settings() {
     }
     if (g_set_lbl_gif) lv_label_set_text(g_set_lbl_gif, c.use_gifs ? "GIF ON" : "GIF OFF");
     if (g_set_lbl_slp) {
-        if (c.sleep_min == 0) snprintf(buf, sizeof(buf), "SLP OFF");
-        else snprintf(buf, sizeof(buf), "SLP %um", static_cast<unsigned>(c.sleep_min));
+        const bool dim_mode = (c.sleep_brightness > 0);
+        if (c.sleep_min == 0) snprintf(buf, sizeof(buf), dim_mode ? "DIM OFF" : "SLP OFF");
+        else snprintf(buf, sizeof(buf), dim_mode ? "DIM %um" : "SLP %um", static_cast<unsigned>(c.sleep_min));
         lv_label_set_text(g_set_lbl_slp, buf);
     }
 }
@@ -1047,12 +1049,24 @@ void on_set_gif(lv_event_t *) {
 }
 
 void on_set_sleep(lv_event_t *) {
+    if (g_slp_long_pressed) {
+        g_slp_long_pressed = false;
+        return;
+    }
     if (!btn_debounce() || !g_cfg_ptr) return;
     const uint8_t cur = g_cfg_ptr->sleep_min;
     if (cur == 0) g_cfg_ptr->sleep_min = 5;
     else if (cur <= 5) g_cfg_ptr->sleep_min = 10;
     else if (cur <= 10) g_cfg_ptr->sleep_min = 30;
     else g_cfg_ptr->sleep_min = 0;
+    notify_cfg_changed(false);
+    refresh_p4_settings();
+}
+
+void on_set_sleep_long(lv_event_t *) {
+    if (!g_cfg_ptr) return;
+    g_slp_long_pressed = true;
+    g_cfg_ptr->sleep_brightness = (g_cfg_ptr->sleep_brightness == 0) ? 2 : 0;
     notify_cfg_changed(false);
     refresh_p4_settings();
 }
@@ -1174,7 +1188,8 @@ void build_page4_settings() {
     make_pill(g_p4_layer, 72, 30, -40, -10, "ROT 0\xC2\xB0", &lv_font_montserrat_12, 1, on_set_rot, nullptr, &g_set_lbl_rot);
     make_pill(g_p4_layer, 72, 30,  40, -10, "GIF ON",        &lv_font_montserrat_12, 2, on_set_gif, nullptr, &g_set_lbl_gif);
 
-    make_pill(g_p4_layer, 72, 30, -40, 28, "SLP OFF", &lv_font_montserrat_12, 3, on_set_sleep, nullptr, &g_set_lbl_slp);
+    lv_obj_t *slp_btn = make_pill(g_p4_layer, 72, 30, -40, 28, "SLP OFF", &lv_font_montserrat_12, 3, on_set_sleep, nullptr, &g_set_lbl_slp);
+    lv_obj_add_event_cb(slp_btn, on_set_sleep_long, LV_EVENT_LONG_PRESSED, nullptr);
     make_pill(g_p4_layer, 72, 30,  40, 28, "INFO",    &lv_font_montserrat_12, 1, on_open_info);
 
     make_pill(g_p4_layer, 76, 26, 0, 66, "REBOOT", &lv_font_montserrat_12, 5, on_ask_reboot);

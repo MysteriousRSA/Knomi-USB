@@ -41,14 +41,17 @@ void apply_hardware_config(bool is_stale) {
         touch_hal_set_rotation(g_cfg.rotation);
         g_applied_rotation = g_cfg.rotation;
     }
-    if (g_is_sleeping) {
-        display_set_backlight(0);
-        return;
-    }
     const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
         ? g_override_bl
         : static_cast<int8_t>(g_cfg.brightness);
-    display_set_backlight(is_stale ? static_cast<int8_t>(g_cfg.stale_brightness) : live_bl);
+    const int8_t active_bl = is_stale ? static_cast<int8_t>(g_cfg.stale_brightness) : live_bl;
+    if (g_is_sleeping) {
+        int8_t idle_bl = static_cast<int8_t>(g_cfg.sleep_brightness);
+        if (idle_bl > active_bl) idle_bl = active_bl;
+        display_set_backlight(idle_bl);
+        return;
+    }
+    display_set_backlight(active_bl);
 }
 
 void on_ui_action(const char *act, const char *extra_json) {
@@ -212,14 +215,23 @@ void loop() {
     }
 
     const TouchAction act = touch_hal_poll(now);
+    bool dispatch_act = (act != TouchAction::None);
     if (g_is_sleeping) {
+        dispatch_act = false;
         if (touch_hal_is_touched() || act != TouchAction::None) {
             g_is_sleeping = false;
             g_last_activity_ms = now;
-            touch_hal_suppress_until(now + 350);
             force_ui = true;
+            if (g_cfg.sleep_brightness == 0) {
+                touch_hal_suppress_until(now + 350);
+            } else if (act == TouchAction::SwipeLeft || act == TouchAction::SwipeRight ||
+                       act == TouchAction::SwipeUp || act == TouchAction::SwipeDown) {
+                // Dimmed screen is still visible — wake and honor swipe in one motion
+                dispatch_act = true;
+            }
         }
-    } else if (act != TouchAction::None) {
+    }
+    if (dispatch_act) {
         g_last_activity_ms = now;
         const bool is_printing_or_paused =
             (strcmp(g_state.print_state, "printing") == 0) || (strcmp(g_state.print_state, "paused") == 0);

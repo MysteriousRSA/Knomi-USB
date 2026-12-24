@@ -1374,6 +1374,79 @@ class BridgeController:
         threading.Thread(target=_worker, name=f"knomi-restore-{jid}", daemon=True).start()
         return {"started": True, "job_id": jid, "files": [f.stem for f in gif_files], "total": total_bytes}
 
+    def start_install_pack(
+        self,
+        pack_dir: pathlib.Path,
+        pack_name: str,
+        clear_other: bool = True,
+    ) -> dict[str, Any]:
+        """Install an optional GIF pack asynchronously WITHOUT resetting user display settings."""
+        gif_files = sorted(pack_dir.glob("*.gif")) if pack_dir.is_dir() else []
+        if not gif_files:
+            raise ValueError(f"GIF pack '{pack_name}' contains no .gif files")
+        total_bytes = sum(f.stat().st_size for f in gif_files)
+        with self._job_lock:
+            if self.upload_progress.get("busy"):
+                raise RuntimeError("An upload or restore is already in progress; please wait for it to finish.")
+            self._job_seq += 1
+            jid = self._job_seq
+            self.upload_progress = {
+                "busy": True,
+                "state": "running",
+                "job_id": jid,
+                "slot": "pack",
+                "done": 0,
+                "total": max(1, total_bytes),
+                "kbps": 0.0,
+                "message": f"Installing GIF pack '{pack_name}'...",
+                "error": "",
+            }
+
+        def _worker() -> None:
+            try:
+                if clear_other:
+                    cur = self.list_gifs(force=True)
+                    keep = {f.stem for f in gif_files}
+                    for entry in cur.get("files", []):
+                        name = str(entry.get("n") or "")
+                        if name and name not in keep:
+                            try:
+                                self.delete_gif(name)
+                            except Exception:
+                                pass
+                for idx, gf in enumerate(gif_files, start=1):
+                    slot = gf.stem
+                    prefix = f"[{idx}/{len(gif_files)}] "
+                    self.upload_gif(slot, gf.read_bytes(), job_id=jid, label_prefix=prefix)
+                self.invalidate_cache()
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "done",
+                    "job_id": jid,
+                    "slot": "pack",
+                    "done": max(1, total_bytes),
+                    "total": max(1, total_bytes),
+                    "kbps": 0.0,
+                    "message": f"Installed '{pack_name}' ({len(gif_files)} GIFs)!",
+                    "error": "",
+                }
+            except Exception as exc:
+                LOG.warning("Install pack '%s' failed: %s", pack_name, exc)
+                self.upload_progress = {
+                    "busy": False,
+                    "state": "error",
+                    "job_id": jid,
+                    "slot": "pack",
+                    "done": 0,
+                    "total": max(1, total_bytes),
+                    "kbps": 0.0,
+                    "message": f"Pack install failed: {exc}",
+                    "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, name=f"knomi-pack-{jid}", daemon=True).start()
+        return {"started": True, "job_id": jid, "pack": pack_name, "files": [f.stem for f in gif_files], "total": total_bytes}
+
     def start_flash_firmware(self, fw_bytes: bytes, filename: str = "firmware.bin") -> dict[str, Any]:
         """Flash an ESP32-S3 app0 .bin at 0x10000 via esptool (preserves LittleFS /gifs/ and /config.json)."""
         validate_esp32s3_firmware_bin(fw_bytes)

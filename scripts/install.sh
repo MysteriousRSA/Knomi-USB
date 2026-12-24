@@ -110,6 +110,10 @@ cp -f "${SRC_HOST_DIR}/test_bridge.py" "${INSTALL_DIR}/"
 if [[ -d "${SRC_HOST_DIR}/default_gifs" ]]; then
   cp -f "${SRC_HOST_DIR}/default_gifs/"*.gif "${INSTALL_DIR}/default_gifs/" 2>/dev/null || true
 fi
+if [[ -d "${SRC_HOST_DIR}/gif_packs" ]]; then
+  mkdir -p "${INSTALL_DIR}/gif_packs"
+  cp -rf "${SRC_HOST_DIR}/gif_packs/." "${INSTALL_DIR}/gif_packs/" 2>/dev/null || true
+fi
 chmod +x "${INSTALL_DIR}/knomi_usb_bridge.py" "${INSTALL_DIR}/knomi_studio.py" "${INSTALL_DIR}/knomi_gifs.py"
 
 # Ensure user can access /dev/ttyUSB*

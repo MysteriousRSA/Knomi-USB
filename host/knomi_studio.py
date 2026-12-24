@@ -35,6 +35,67 @@ from knomi_gifs import (
 LOG = logging.getLogger("knomi_studio")
 
 DEFAULT_GIFS_DIR = pathlib.Path(__file__).resolve().parent / "default_gifs"
+GIF_PACKS_DIR = pathlib.Path(__file__).resolve().parent / "gif_packs"
+
+
+def _describe_pack(pack_id: str, name: str, description: str, directory: pathlib.Path, is_default: bool) -> dict[str, Any]:
+    gifs = sorted(directory.glob("*.gif")) if directory.is_dir() else []
+    slots = [g.stem for g in gifs]
+    total_kb = round(sum(g.stat().st_size for g in gifs) / 1024.0, 1)
+    preview_slot = "standby" if "standby" in slots else (slots[0] if slots else "")
+    return {
+        "id": pack_id,
+        "name": name,
+        "description": description,
+        "is_default": is_default,
+        "count": len(gifs),
+        "total_kb": total_kb,
+        "slots": slots,
+        "preview_slot": preview_slot,
+    }
+
+
+def discover_gif_packs() -> list[dict[str, Any]]:
+    """Return built-in default GIF pack first, followed by any optional packs under host/gif_packs/."""
+    packs: list[dict[str, Any]] = [
+        _describe_pack(
+            "default",
+            "Stealth Visor (Default)",
+            "Lightweight procedural Stealth Visor icons matching the AB-1 UI.",
+            DEFAULT_GIFS_DIR,
+            True,
+        )
+    ]
+    if GIF_PACKS_DIR.is_dir():
+        for sub in sorted(GIF_PACKS_DIR.iterdir()):
+            if not sub.is_dir() or sub.name.startswith("."):
+                continue
+            if not list(sub.glob("*.gif")):
+                continue
+            meta_file = sub / "pack.json"
+            name = sub.name.replace("-", " ").replace("_", " ").title()
+            desc = ""
+            if meta_file.is_file():
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        name = str(meta.get("name") or name)
+                        desc = str(meta.get("description") or "")
+                except Exception:
+                    pass
+            packs.append(_describe_pack(sub.name, name, desc, sub, False))
+    return packs
+
+
+def resolve_gif_pack(pack_id: str) -> tuple[pathlib.Path, dict[str, Any]]:
+    pid = str(pack_id or "").strip()
+    if not pid or "/" in pid or "\\" in pid or ".." in pid:
+        raise ValueError(f"Invalid GIF pack id: {pack_id!r}")
+    for p in discover_gif_packs():
+        if p["id"] == pid:
+            directory = DEFAULT_GIFS_DIR if pid == "default" else (GIF_PACKS_DIR / pid)
+            return directory, p
+    raise ValueError(f"Unknown GIF pack: {pid}")
 PRESET_SCHEMA = "knomi-usb-preset-v1"
 PRESET_KEYS = (
     "accent",
@@ -429,6 +490,7 @@ class StandaloneBackend:
                 "ports": ports,
                 "slots": list(CANONICAL_SLOTS),
                 "presets": self.presets.list_all(),
+                "packs": discover_gif_packs(),
                 "upload": dict(self.upload_progress),
             }
             if self.client and self.client.is_open:
@@ -558,6 +620,44 @@ class StandaloneBackend:
         threading.Thread(target=_worker, daemon=True).start()
         return {"started": True, "job_id": jid, "files": [f.stem for f in gif_files], "total": total}
 
+    def start_install_pack(self, pack_id: str) -> dict[str, Any]:
+        if self.upload_progress.get("busy"):
+            raise RuntimeError("An upload or restore is already in progress.")
+        pack_dir, meta = resolve_gif_pack(pack_id)
+        gif_files = sorted(pack_dir.glob("*.gif")) if pack_dir.is_dir() else []
+        if not gif_files:
+            raise ValueError(f"Pack '{meta['name']}' contains no .gif files")
+        total = max(1, sum(f.stat().st_size for f in gif_files))
+        self._job_seq += 1
+        jid = self._job_seq
+        self.upload_progress = {
+            "busy": True, "state": "running", "job_id": jid, "slot": "pack",
+            "done": 0, "total": total, "kbps": 0.0,
+            "message": f"Installing '{meta['name']}'...", "error": "",
+        }
+
+        def _worker() -> None:
+            try:
+                with self.lock:
+                    cli = self._require()
+                    for idx, gf in enumerate(gif_files, start=1):
+                        self.upload_progress["message"] = f"[{idx}/{len(gif_files)}] Installing {gf.name}..."
+                        cli.upload_gif(gf.stem, gf.read_bytes())
+                self.upload_progress = {
+                    "busy": False, "state": "done", "job_id": jid, "slot": "pack",
+                    "done": total, "total": total, "kbps": 0.0,
+                    "message": f"Installed '{meta['name']}' ({len(gif_files)} GIFs)!", "error": "",
+                }
+            except Exception as exc:
+                self.upload_progress = {
+                    "busy": False, "state": "error", "job_id": jid, "slot": "pack",
+                    "done": 0, "total": total, "kbps": 0.0,
+                    "message": f"Pack install failed: {exc}", "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"started": True, "job_id": jid, "pack": meta["name"], "files": [f.stem for f in gif_files], "total": total}
+
     def delete_gif(self, slot: str) -> dict[str, Any]:
         with self.lock:
             return self._require().delete_gif(slot)
@@ -616,6 +716,7 @@ class EmbeddedBridgeBackend:
         out["ports"] = []
         out["slots"] = list(CANONICAL_SLOTS)
         out["presets"] = self.presets.list_all()
+        out["packs"] = discover_gif_packs()
         if out["connected"]:
             try:
                 out["config"] = self.ctrl.get_config(force=force)
@@ -654,6 +755,48 @@ class EmbeddedBridgeBackend:
 
     def start_restore_defaults(self) -> dict[str, Any]:
         return self.ctrl.start_restore_defaults(DEFAULT_GIFS_DIR)
+
+    def start_install_pack(self, pack_id: str) -> dict[str, Any]:
+        pack_dir, meta = resolve_gif_pack(pack_id)
+        return self.ctrl.start_install_pack(pack_dir, meta["name"], clear_other=True)
+
+    def start_install_pack(self, pack_id: str) -> dict[str, Any]:
+        if self.upload_progress.get("busy"):
+            raise RuntimeError("An upload or restore is already in progress.")
+        pack_dir, meta = resolve_gif_pack(pack_id)
+        gif_files = sorted(pack_dir.glob("*.gif")) if pack_dir.is_dir() else []
+        if not gif_files:
+            raise ValueError(f"Pack '{meta['name']}' contains no .gif files")
+        total = max(1, sum(f.stat().st_size for f in gif_files))
+        self._job_seq += 1
+        jid = self._job_seq
+        self.upload_progress = {
+            "busy": True, "state": "running", "job_id": jid, "slot": "pack",
+            "done": 0, "total": total, "kbps": 0.0,
+            "message": f"Installing '{meta['name']}'...", "error": "",
+        }
+
+        def _worker() -> None:
+            try:
+                with self.lock:
+                    cli = self._require()
+                    for idx, gf in enumerate(gif_files, start=1):
+                        self.upload_progress["message"] = f"[{idx}/{len(gif_files)}] Installing {gf.name}..."
+                        cli.upload_gif(gf.stem, gf.read_bytes())
+                self.upload_progress = {
+                    "busy": False, "state": "done", "job_id": jid, "slot": "pack",
+                    "done": total, "total": total, "kbps": 0.0,
+                    "message": f"Installed '{meta['name']}' ({len(gif_files)} GIFs)!", "error": "",
+                }
+            except Exception as exc:
+                self.upload_progress = {
+                    "busy": False, "state": "error", "job_id": jid, "slot": "pack",
+                    "done": 0, "total": total, "kbps": 0.0,
+                    "message": f"Pack install failed: {exc}", "error": str(exc),
+                }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"started": True, "job_id": jid, "pack": meta["name"], "files": [f.stem for f in gif_files], "total": total}
 
     def delete_gif(self, slot: str) -> dict[str, Any]:
         return self.ctrl.delete_gif(slot)
@@ -960,6 +1103,18 @@ HTML_PAGE = r"""<!doctype html>
       </div>
       <div class="bar"><div id="fsBar" style="width:0%"></div></div>
       <div id="fsText" class="slot-meta">Flash storage: --</div>
+      <div id="packBox" style="margin-top:10px; padding:10px; background:#0b0f18; border:1px solid var(--border); border-radius:10px; display:none;">
+        <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+          <span style="font-size:12px; font-weight:600; color:var(--text);">GIF Packs</span>
+          <span id="packMeta" class="slot-meta"></span>
+        </div>
+        <div class="row" style="gap:6px;">
+          <select id="packSelect" style="flex:1; min-width:120px;" onchange="onPackSelectChange()"></select>
+          <button class="xs" onclick="previewSelectedPack()">Preview</button>
+          <button class="xs primary" id="btnInstallPack" onclick="installSelectedPack()">Install Pack</button>
+        </div>
+        <div id="packDesc" class="slot-meta" style="margin-top:5px;"></div>
+      </div>
       <div id="upBarWrap" style="display:none; margin-top:8px;">
         <div class="bar"><div id="upBar" style="width:0%; background:#22c55e;"></div></div>
       </div>
@@ -1011,6 +1166,7 @@ let simPage = 0;
 let localGifUrl = null;
 let installedGifs = {};
 let allPresets = [];
+let allPacks = [];
 let seenJobId = 0;
 let activeJobTimer = null;
 
@@ -1695,6 +1851,8 @@ function renderTelemetryOnly(s) {
   const msgEl = document.getElementById('uploadMsg');
   const restoreBtn = document.getElementById('btnRestoreDefaults');
   if (restoreBtn) restoreBtn.disabled = !connected || !!up.busy;
+  const packBtn = document.getElementById('btnInstallPack');
+  if (packBtn) packBtn.disabled = !connected || !!up.busy;
 
   if (up.busy) {
     const pct = up.total > 0 ? Math.min(100, Math.round((up.done / up.total) * 100)) : 0;
@@ -1718,9 +1876,68 @@ function renderTelemetryOnly(s) {
   }
 }
 
+function renderPacks(packs) {
+  allPacks = packs || [];
+  const box = document.getElementById('packBox');
+  const sel = document.getElementById('packSelect');
+  if (!box || !sel) return;
+  if (!allPacks.length) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  const prev = sel.value;
+  sel.innerHTML = '';
+  allPacks.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = `${p.name} (${p.count} GIFs, ${p.total_kb} KB)`;
+    sel.appendChild(o);
+  });
+  if (prev && allPacks.some(p => p.id === prev)) sel.value = prev;
+  onPackSelectChange();
+}
+
+function onPackSelectChange() {
+  const sel = document.getElementById('packSelect');
+  const p = allPacks.find(x => x.id === (sel ? sel.value : ''));
+  const desc = document.getElementById('packDesc');
+  const meta = document.getElementById('packMeta');
+  if (desc) desc.textContent = p ? (p.description || '') : '';
+  if (meta) meta.textContent = p ? `${p.count} slots • ${p.total_kb} KB` : '';
+}
+
+function previewSelectedPack() {
+  const sel = document.getElementById('packSelect');
+  const p = allPacks.find(x => x.id === (sel ? sel.value : ''));
+  if (!p || !p.preview_slot) return toast('No preview GIF available');
+  setSimPage(0);
+  if (localGifUrl && localGifUrl.startsWith('blob:')) URL.revokeObjectURL(localGifUrl);
+  localGifUrl = `/api/packs/preview/${encodeURIComponent(p.id)}/${encodeURIComponent(p.preview_slot)}?t=${Date.now()}`;
+  const img = document.getElementById('gifPreviewImg');
+  img.src = localGifUrl;
+  img.style.display = 'block';
+  toast(`Previewing "${p.name}" (${p.preview_slot}.gif) in simulator`);
+}
+
+async function installSelectedPack() {
+  if (!connected) return toast('Connect display via USB-C first');
+  const sel = document.getElementById('packSelect');
+  const p = allPacks.find(x => x.id === (sel ? sel.value : ''));
+  if (!p) return;
+  if (!confirm(`Install GIF pack "${p.name}" (${p.count} GIFs, ${p.total_kb} KB)?\n\nYour theme colors and presets will be preserved.`)) return;
+  try {
+    await api('/api/packs/install', { id: p.id });
+    if (activeJobTimer) clearInterval(activeJobTimer);
+    activeJobTimer = setInterval(pollTelemetry, 350);
+    pollTelemetry();
+    toast(`Installing "${p.name}" over USB-C...`);
+  } catch (e) {
+    toast('Pack install failed: ' + e.message);
+  }
+}
+
 function renderFullState(s) {
   renderTelemetryOnly(s);
   if (s.presets) renderPresets(s.presets);
+  if (s.packs) renderPacks(s.packs);
 
   if (embedded) {
     document.getElementById('portControls').innerHTML = `<button onclick="loadFullState(true)">Refresh</button>`;
@@ -2076,6 +2293,36 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
 
+            if route == "/api/packs":
+                try:
+                    self._send_json(HTTPStatus.OK, {"packs": discover_gif_packs()})
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                return
+
+            if route.startswith("/api/packs/preview/"):
+                try:
+                    parts = [urllib.parse.unquote(x) for x in route[len("/api/packs/preview/"):].split("/") if x]
+                    if len(parts) != 2:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid preview path"})
+                        return
+                    pack_dir, _ = resolve_gif_pack(parts[0])
+                    slot = normalize_slot_name(parts[1])
+                    gif_path = (pack_dir / f"{slot}.gif").resolve()
+                    if gif_path.parent != pack_dir.resolve() or not gif_path.is_file():
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Preview GIF not found"})
+                        return
+                    data = gif_path.read_bytes()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "image/gif")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
         def do_POST(self) -> None:
@@ -2160,6 +2407,10 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     return
                 if route == "/api/device/restore-defaults":
                     self._send_json(HTTPStatus.ACCEPTED, backend.start_restore_defaults())
+                    return
+                if route == "/api/packs/install":
+                    pid = str(body.get("id") or "").strip()
+                    self._send_json(HTTPStatus.ACCEPTED, backend.start_install_pack(pid))
                     return
                 if route == "/api/preview":
                     preset = str(body.get("preset") or "standby")

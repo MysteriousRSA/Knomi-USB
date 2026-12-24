@@ -37,6 +37,7 @@ from knomi_gifs import (
 from knomi_studio import (
     PresetStore,
     decode_share_payload,
+    discover_gif_packs,
     encode_share_code,
 )
 
@@ -372,6 +373,28 @@ class BridgeTests(unittest.TestCase):
             validate_esp32s3_firmware_bin(b"\x00" * 120_000)
         with self.assertRaises(ValueError):
             validate_esp32s3_firmware_bin(b"\xE9" * 1024)
+
+    def test_optional_gif_packs_discovery_and_lvgl_compatibility(self) -> None:
+        packs = discover_gif_packs()
+        self.assertGreaterEqual(len(packs), 2)
+        self.assertEqual(packs[0]["id"], "default")
+        self.assertTrue(packs[0]["is_default"])
+        pack_ids = [p["id"] for p in packs]
+        self.assertIn("boykisser-dark", pack_ids)
+
+        bk_dir = pathlib.Path(__file__).resolve().parent / "gif_packs" / "boykisser-dark"
+        gifs = sorted(bk_dir.glob("*.gif"))
+        self.assertEqual(len(gifs), 10)
+        for gp in gifs:
+            raw = gp.read_bytes()
+            info = inspect_gif_header(raw)
+            self.assertEqual(info["version"], "GIF89a", gp.name)
+            self.assertTrue(info["has_gct"], gp.name)
+            self.assertLessEqual(info["width"], 240, gp.name)
+            self.assertLessEqual(info["height"], 240, gp.name)
+            out, note = normalize_gif_for_lvgl(raw)
+            self.assertEqual(out, raw, gp.name)
+            self.assertEqual(note, "", gp.name)
 
 
 if __name__ == "__main__":

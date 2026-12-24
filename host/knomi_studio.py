@@ -1380,8 +1380,8 @@ function drawSimulator() {
         const label = isStale ? 'STALE 3s' : (isErr ? 'SHUTDOWN' : (isDone ? 'COMPLETE' : 'PAUSED'));
         drawText(label, 120, 150, 12, isStale ? warnCol : (isErr ? errCol : (isDone ? okCol : muted)), 700);
       }
-      drawRoundRect(53, 164, 134, 24, 12, cardBg, divider, 1);
-      drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 26°  B 24°  C 38°', 120, 176, 11, txtCol, 600, isStale ? 0.5 : 1);
+      drawRoundRect(58, 163, 124, 22, 11, cardBg, divider, 1);
+      drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 26°  B 24°  C 38°', 120, 174, 10.5, txtCol, 600, isStale ? 0.5 : 1);
     }
   } else if (simPage === 1) {
     // AB-1 Full-Face 270° Circular Temp Dial (clean, no interior ticks)
@@ -1473,25 +1473,25 @@ function drawSimulator() {
     drawRoundRect(82, 173, 76, 26, 13, cardBg, divider, 1);
     drawText('REBOOT', 120, 186, 10, txtCol, 600);
   } else {
-    // Page 5: Pro Telemetry (aligned headers)
+    // Page 5: Pro Telemetry (aligned headers, top badge clears outer arc)
     drawArc(104.5, 7, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
-    drawRoundRect(71, 28, 98, 20, 10, isStale ? '#3B2306' : cardBg, isStale ? warnCol : divider, 1);
-    drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 38, 10, isStale ? warnCol : txtCol, 700);
-    drawNozzleIco(64, 64, accCol);
-    drawText('NOZ', 88, 64, 11, muted, 700);
-    drawText('220°', 80, 86, 22, txtCol, 700, isStale ? 0.5 : 1);
-    drawText('/ 220°', 80, 106, 11, muted, 500);
-    drawBedIco(144, 64, bedCol);
-    drawText('BED', 168, 64, 11, muted, 700);
-    drawText('60°', 160, 86, 22, txtCol, 700, isStale ? 0.5 : 1);
-    drawText('/ 60°', 160, 106, 11, muted, 500);
-    ctx.fillStyle = divider; ctx.fillRect(52, 118, 136, 1);
-    drawText('SPEED', 80, 130, 11, muted, 600);
-    drawText('235', 80, 150, 19, txtCol, 700, isStale ? 0.5 : 1);
-    drawText('EXTRUDE', 160, 130, 11, muted, 600);
-    drawText('+14.2', 160, 150, 19, okCol, 700, isStale ? 0.5 : 1);
-    drawText('CHM 42°  FAN 80%', 120, 174, 11, muted, 600, isStale ? 0.5 : 1);
-    drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 195, 13, isStale ? warnCol : accCol, 700);
+    drawRoundRect(79, 36, 82, 18, 9, isStale ? '#3B2306' : cardBg, isStale ? warnCol : divider, 1);
+    drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 45, 9.5, isStale ? warnCol : txtCol, 700);
+    drawNozzleIco(64, 67, accCol);
+    drawText('NOZ', 88, 67, 11, muted, 700);
+    drawText('220°', 80, 88, 22, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('/ 220°', 80, 108, 11, muted, 500);
+    drawBedIco(144, 67, bedCol);
+    drawText('BED', 168, 67, 11, muted, 700);
+    drawText('60°', 160, 88, 22, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('/ 60°', 160, 108, 11, muted, 500);
+    ctx.fillStyle = divider; ctx.fillRect(52, 120, 136, 1);
+    drawText('SPEED', 80, 132, 11, muted, 600);
+    drawText('235', 80, 151, 19, txtCol, 700, isStale ? 0.5 : 1);
+    drawText('EXTRUDE', 160, 132, 11, muted, 600);
+    drawText('+14.2', 160, 151, 19, okCol, 700, isStale ? 0.5 : 1);
+    drawText('CHM 42°  FAN 80%', 120, 173, 11, muted, 600, isStale ? 0.5 : 1);
+    drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 196, 13, isStale ? warnCol : accCol, 700);
   }
 
   [-25, -15, -5, 5, 15, 25].forEach((dx, i) => {

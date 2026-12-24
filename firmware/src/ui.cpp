@@ -429,9 +429,9 @@ void build_page0(lv_obj_t *scr) {
     g_face_status = make_label(g_face_group, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_CENTER, 0, 30, "NO LINK");
 
     g_face_temp_bg = lv_obj_create(g_face_group);
-    lv_obj_set_size(g_face_temp_bg, 134, 24);
-    lv_obj_align(g_face_temp_bg, LV_ALIGN_CENTER, 0, 56);
-    lv_obj_set_style_radius(g_face_temp_bg, 12, 0);
+    lv_obj_set_size(g_face_temp_bg, 124, 22);
+    lv_obj_align(g_face_temp_bg, LV_ALIGN_CENTER, 0, 54);
+    lv_obj_set_style_radius(g_face_temp_bg, 11, 0);
     lv_obj_set_style_bg_color(g_face_temp_bg, g_col_card_bg, 0);
     lv_obj_set_style_bg_opa(g_face_temp_bg, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(g_face_temp_bg, 1, 0);
@@ -535,9 +535,9 @@ void build_page5(lv_obj_t *scr) {
     lv_obj_set_style_arc_rounded(g_p2_arc, true, LV_PART_INDICATOR);
 
     g_p2_badge_bg = lv_obj_create(g_page5);
-    lv_obj_set_size(g_p2_badge_bg, 98, 20);
-    lv_obj_align(g_p2_badge_bg, LV_ALIGN_TOP_MID, 0, 28);
-    lv_obj_set_style_radius(g_p2_badge_bg, 10, 0);
+    lv_obj_set_size(g_p2_badge_bg, 82, 18);
+    lv_obj_align(g_p2_badge_bg, LV_ALIGN_TOP_MID, 0, 36);
+    lv_obj_set_style_radius(g_p2_badge_bg, 9, 0);
     lv_obj_set_style_border_width(g_p2_badge_bg, 1, 0);
     lv_obj_set_style_border_color(g_p2_badge_bg, g_col_divider, 0);
     lv_obj_set_style_pad_all(g_p2_badge_bg, 0, 0);
@@ -545,31 +545,31 @@ void build_page5(lv_obj_t *scr) {
     lv_obj_clear_flag(g_p2_badge_bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     g_p2_badge = make_label(g_p2_badge_bg, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER, 0, 0, "NO LINK");
 
-    g_p2_noz_ico = make_icon(g_page5, &ui_ico_nozzle_16, g_col_accent, LV_ALIGN_TOP_MID, -56, 56);
-    g_p2_noz_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, -32, 57, "NOZ");
-    g_p2_noz_val = make_label(g_page5, &lv_font_montserrat_24, g_col_text,  LV_ALIGN_TOP_MID, -40, 74, "--");
-    g_p2_noz_tgt = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, -40, 100, "OFF");
+    g_p2_noz_ico = make_icon(g_page5, &ui_ico_nozzle_16, g_col_accent, LV_ALIGN_TOP_MID, -56, 60);
+    g_p2_noz_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, -32, 61, "NOZ");
+    g_p2_noz_val = make_label(g_page5, &lv_font_montserrat_24, g_col_text,  LV_ALIGN_TOP_MID, -40, 77, "--");
+    g_p2_noz_tgt = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, -40, 102, "OFF");
 
-    g_p2_bed_ico = make_icon(g_page5, &ui_ico_bed_16, g_col_bed, LV_ALIGN_TOP_MID, 24, 56);
-    g_p2_bed_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, 48, 57, "BED");
-    g_p2_bed_val = make_label(g_page5, &lv_font_montserrat_24, g_col_text,  LV_ALIGN_TOP_MID, 40, 74, "--");
-    g_p2_bed_tgt = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, 40, 100, "OFF");
+    g_p2_bed_ico = make_icon(g_page5, &ui_ico_bed_16, g_col_bed, LV_ALIGN_TOP_MID, 24, 60);
+    g_p2_bed_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, 48, 61, "BED");
+    g_p2_bed_val = make_label(g_page5, &lv_font_montserrat_24, g_col_text,  LV_ALIGN_TOP_MID, 40, 77, "--");
+    g_p2_bed_tgt = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, 40, 102, "OFF");
 
     g_p2_div = lv_obj_create(g_page5);
     lv_obj_set_size(g_p2_div, 136, 1);
-    lv_obj_align(g_p2_div, LV_ALIGN_TOP_MID, 0, 118);
+    lv_obj_align(g_p2_div, LV_ALIGN_TOP_MID, 0, 120);
     lv_obj_set_style_bg_color(g_p2_div, g_col_divider, 0);
     lv_obj_set_style_bg_opa(g_p2_div, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(g_p2_div, 0, 0);
 
-    g_p2_spd_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, -40, 124, "SPEED");
-    g_p2_spd_val = make_label(g_page5, &lv_font_montserrat_20, g_col_text,  LV_ALIGN_TOP_MID, -40, 140, "--");
+    g_p2_spd_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID, -40, 126, "SPEED");
+    g_p2_spd_val = make_label(g_page5, &lv_font_montserrat_20, g_col_text,  LV_ALIGN_TOP_MID, -40, 141, "--");
 
-    g_p2_ext_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID,  40, 124, "EXTRUDE");
-    g_p2_ext_val = make_label(g_page5, &lv_font_montserrat_20, g_col_text,  LV_ALIGN_TOP_MID,  40, 140, "--");
+    g_p2_ext_hdr = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID,  40, 126, "EXTRUDE");
+    g_p2_ext_val = make_label(g_page5, &lv_font_montserrat_20, g_col_text,  LV_ALIGN_TOP_MID,  40, 141, "--");
 
-    g_p2_acc    = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID,    0, 166, "ACC --");
-    g_p2_bottom = make_label(g_page5, &lv_font_montserrat_14, g_col_accent, LV_ALIGN_BOTTOM_MID, 0, -38, "0.0%");
+    g_p2_acc    = make_label(g_page5, &lv_font_montserrat_12, g_col_muted, LV_ALIGN_TOP_MID,    0, 167, "ACC --");
+    g_p2_bottom = make_label(g_page5, &lv_font_montserrat_14, g_col_accent, LV_ALIGN_BOTTOM_MID, 0, -34, "0.0%");
 }
 
 void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms, bool is_stale) {

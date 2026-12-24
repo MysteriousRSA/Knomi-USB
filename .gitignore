@@ -1,0 +1,26 @@
+# PlatformIO / ESP32 build artifacts
+.pio/
+.vscode/
+*.elf
+*.map
+*.bin
+!docs/*.bin
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Backups and local dumps (never commit full flash reads or printer configs)
+backups/
+*_full_16MB.bin
+klippy.log
+*.local.*
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

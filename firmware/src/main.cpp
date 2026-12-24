@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <esp_log.h>
 #include <esp_task_wdt.h>
 #include <lvgl.h>
@@ -62,6 +63,7 @@ void setup() {
     touch_hal_init();
     touch_hal_set_rotation(g_cfg.rotation);
     ui_init(g_cfg);
+    touch_hal_register_lvgl();
 
     // Hardware task watchdog for unattended 24/7 printer operation
     esp_task_wdt_init(WDT_TIMEOUT_SEC, true);
@@ -131,6 +133,14 @@ void loop() {
             if (reboot_requested) {
                 delay(80);
                 ESP.restart();
+            }
+        } else if (kind == FrameKind::ActionReply) {
+            StaticJsonDocument<256> doc;
+            if (!deserializeJson(doc, g_cmd_json) && doc.is<JsonObject>()) {
+                const bool ok = (doc["ok"] | 0) != 0;
+                const char *msg = doc["msg"] | (ok ? "DONE" : (doc["err"] | "ERROR"));
+                ui_show_toast(msg, ok, now);
+                force_ui = true;
             }
         }
     }

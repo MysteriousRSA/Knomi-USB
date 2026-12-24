@@ -113,6 +113,11 @@ lv_obj_t *g_p2_ext_val   = nullptr;
 lv_obj_t *g_p2_acc       = nullptr;
 lv_obj_t *g_p2_bottom    = nullptr;
 
+// --- Global Action Toast Overlay ---
+lv_obj_t *g_toast_bg     = nullptr;
+lv_obj_t *g_toast_lbl    = nullptr;
+uint32_t  g_toast_until  = 0;
+
 lv_color_t dim_hex(uint32_t hex, float scale) {
     uint8_t r = static_cast<uint8_t>(((hex >> 16) & 0xFF) * scale);
     uint8_t g = static_cast<uint8_t>(((hex >> 8) & 0xFF) * scale);
@@ -628,7 +633,12 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
             (strcmp(g_active_gif, "standby") == 0 || strcmp(g_active_gif, "voron") == 0);
         set_hidden(g_gif_temps_lbl, !show_temps);
         if (show_temps) {
-            snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+            if (state.has_chamber) {
+                snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0  B %.0f\xC2\xB0  C %.0f\xC2\xB0",
+                         state.nozzle_temp, state.bed_temp, state.chamber_temp);
+            } else {
+                snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+            }
             set_label_if_changed(g_gif_temps_lbl, buf);
         }
         return;
@@ -784,8 +794,13 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
     if (!state.has_data) {
         lv_label_set_text(g_face_temps, "USB 115200");
     } else {
-        char tbuf[40];
-        snprintf(tbuf, sizeof(tbuf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+        char tbuf[44];
+        if (state.has_chamber) {
+            snprintf(tbuf, sizeof(tbuf), "N %.0f\xC2\xB0  B %.0f\xC2\xB0  C %.0f\xC2\xB0",
+                     state.nozzle_temp, state.bed_temp, state.chamber_temp);
+        } else {
+            snprintf(tbuf, sizeof(tbuf), "N %.0f\xC2\xB0   B %.0f\xC2\xB0", state.nozzle_temp, state.bed_temp);
+        }
         lv_label_set_text(g_face_temps, tbuf);
     }
     lv_obj_set_style_text_opa(g_face_temps, is_stale ? LV_OPA_50 : LV_OPA_COVER, 0);
@@ -838,7 +853,17 @@ void update_page1(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
     }
     lv_label_set_text(g_p1_bed_tgt, buf);
 
-    snprintf(buf, sizeof(buf), "%.0f%%   %.0f mm/s", state.progress * 100.0f, fabsf(state.live_velocity));
+    if (state.has_chamber) {
+        if (state.chamber_target > 0.5f) {
+            snprintf(buf, sizeof(buf), "CHM %.0f\xC2\xB0/%.0f\xC2\xB0", state.chamber_temp, state.chamber_target);
+        } else if (strcmp(state.print_state, "printing") == 0) {
+            snprintf(buf, sizeof(buf), "CHM %.0f\xC2\xB0   %.0f%%", state.chamber_temp, state.progress * 100.0f);
+        } else {
+            snprintf(buf, sizeof(buf), "CHM %.0f\xC2\xB0", state.chamber_temp);
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "%.0f%%   %.0f mm/s", state.progress * 100.0f, fabsf(state.live_velocity));
+    }
     lv_label_set_text(g_p1_footer, buf);
 }
 
@@ -890,7 +915,15 @@ void update_page2(const TelemetryState &state, uint32_t now_ms, bool is_stale) {
     lv_label_set_text(g_p2_ext_val, buf);
     lv_obj_set_style_text_opa(g_p2_ext_val, opa, 0);
 
-    snprintf(buf, sizeof(buf), "ACC %.0f mm/s2", state.max_accel);
+    if (state.has_chamber) {
+        if (state.chamber_target > 0.5f) {
+            snprintf(buf, sizeof(buf), "CHM %.0f/%.0f\xC2\xB0  A %.0f", state.chamber_temp, state.chamber_target, state.max_accel);
+        } else {
+            snprintf(buf, sizeof(buf), "CHM %.0f\xC2\xB0  ACC %.0f", state.chamber_temp, state.max_accel);
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "ACC %.0f mm/s2", state.max_accel);
+    }
     lv_label_set_text(g_p2_acc, buf);
     lv_obj_set_style_text_opa(g_p2_acc, opa, 0);
 
@@ -988,8 +1021,31 @@ void ui_init(const DeviceConfig &cfg) {
         g_dots[i] = d;
     }
 
+    g_toast_bg = lv_obj_create(scr);
+    lv_obj_set_size(g_toast_bg, 184, 30);
+    lv_obj_align(g_toast_bg, LV_ALIGN_TOP_MID, 0, 18);
+    lv_obj_set_style_radius(g_toast_bg, 15, 0);
+    lv_obj_set_style_border_width(g_toast_bg, 1, 0);
+    lv_obj_set_style_border_color(g_toast_bg, COL_COMPLETE, 0);
+    lv_obj_set_style_bg_color(g_toast_bg, lv_color_hex(0x141820), 0);
+    lv_obj_set_style_bg_opa(g_toast_bg, LV_OPA_90, 0);
+    lv_obj_set_style_pad_all(g_toast_bg, 0, 0);
+    lv_obj_clear_flag(g_toast_bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    g_toast_lbl = make_label(g_toast_bg, &lv_font_montserrat_12, COL_WHITE, LV_ALIGN_CENTER, 0, 0, "");
+    lv_obj_add_flag(g_toast_bg, LV_OBJ_FLAG_HIDDEN);
+
     g_page = cfg.default_page % UI_PAGE_COUNT;
     ui_apply_config(cfg);
+}
+
+void ui_show_toast(const char *msg, bool ok, uint32_t now_ms) {
+    if (!g_toast_bg || !g_toast_lbl || !msg || msg[0] == '\0') return;
+    lv_label_set_text(g_toast_lbl, msg);
+    lv_obj_set_style_border_color(g_toast_bg, ok ? COL_COMPLETE : COL_ERROR, 0);
+    lv_obj_set_style_text_color(g_toast_lbl, ok ? COL_WHITE : COL_AMBER, 0);
+    lv_obj_clear_flag(g_toast_bg, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_toast_bg);
+    g_toast_until = now_ms + 2600;
 }
 
 void ui_set_page(uint8_t page) {
@@ -1009,6 +1065,10 @@ uint8_t ui_get_page() {
 }
 
 void ui_update(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms, bool is_stale) {
+    if (g_toast_bg && g_toast_until != 0 && static_cast<int32_t>(now_ms - g_toast_until) >= 0) {
+        lv_obj_add_flag(g_toast_bg, LV_OBJ_FLAG_HIDDEN);
+        g_toast_until = 0;
+    }
     if (g_page == 0) {
         update_page0(state, cfg, now_ms, is_stale);
     } else if (g_page == 1) {

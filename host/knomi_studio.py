@@ -193,6 +193,17 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
     for bool_key in ("use_gifs", "gif_temps", "print_gif"):
         if bool_key in raw:
             out[bool_key] = bool(raw[bool_key])
+    if isinstance(raw.get("presets"), dict):
+        pr_in = raw["presets"]
+        pr_out: dict[str, list[int]] = {}
+        for mat in ("pla", "petg", "abs"):
+            pair = pr_in.get(mat)
+            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                noz = max(0, min(320, int(pair[0])))
+                bed = max(0, min(130, int(pair[1])))
+                pr_out[mat] = [noz, bed]
+        if pr_out:
+            out["presets"] = pr_out
     if not out:
         raise ValueError("Preset contains no valid display settings")
     return out
@@ -536,6 +547,8 @@ class EmbeddedBridgeBackend:
             "port": ser.active_port if (ser and ser.is_open) else (ser.configured_port or (ser.vid_pid if ser else None)),
             "heartbeat": self.ctrl.last_heartbeat,
             "upload": dict(self.ctrl.upload_progress),
+            "control_enabled": bool(self.ctrl.control_enabled),
+            "capabilities": self.ctrl.get_capabilities(),
             "klipper": {
                 "connected": uds.connected,
                 "socket": uds.active_path or uds.configured_path,
@@ -545,6 +558,12 @@ class EmbeddedBridgeBackend:
                 "telemetry": self.ctrl.last_payload,
             },
         }
+
+    def set_control_enabled(self, enabled: bool) -> dict[str, Any]:
+        return self.ctrl.set_control_enabled(enabled)
+
+    def execute_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.ctrl.execute_action(body, notify_display=True)
 
     def snapshot(self, force: bool = False) -> dict[str, Any]:
         out = self.telemetry()
@@ -717,8 +736,17 @@ HTML_PAGE = r"""<!doctype html>
   </header>
 
   <div id="klipperBanner" class="klipper-banner">
-    <div id="klipperInfo">Klipper UDS: --</div>
-    <div id="klipperTelem" class="slot-meta">--</div>
+    <div style="display:flex; flex-direction:column; gap:4px;">
+      <div id="klipperInfo">Klipper UDS: --</div>
+      <div id="klipperTelem" class="slot-meta">--</div>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <span id="capPills" class="row" style="gap:4px;"></span>
+      <label style="font-size:12px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; background:#141a2b; padding:5px 9px; border-radius:8px; border:1px solid var(--border);">
+        <input type="checkbox" id="chkControlEnabled" checked onchange="toggleControlMode(this.checked)" />
+        <span>Touch Printer Control</span>
+      </label>
+    </div>
   </div>
 
   <div class="grid">
@@ -802,6 +830,34 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div class="field">
           <label><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /> Use printing.gif instead of 360° % gauge</label>
+        </div>
+
+        <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+          <div class="slot-meta" style="margin-bottom:6px; color:var(--gold); font-weight:600;">Touch Preheat Presets (Nozzle / Bed °C)</div>
+          <div class="field" style="margin:5px 0;">
+            <label>PLA</label>
+            <div class="row" style="gap:6px;">
+              <input type="number" id="prePlaNoz" min="0" max="320" value="210" style="width:68px;" oninput="onDraftEdit()" />
+              <span class="slot-meta">/</span>
+              <input type="number" id="prePlaBed" min="0" max="130" value="60" style="width:68px;" oninput="onDraftEdit()" />
+            </div>
+          </div>
+          <div class="field" style="margin:5px 0;">
+            <label>PETG</label>
+            <div class="row" style="gap:6px;">
+              <input type="number" id="prePetgNoz" min="0" max="320" value="240" style="width:68px;" oninput="onDraftEdit()" />
+              <span class="slot-meta">/</span>
+              <input type="number" id="prePetgBed" min="0" max="130" value="80" style="width:68px;" oninput="onDraftEdit()" />
+            </div>
+          </div>
+          <div class="field" style="margin:5px 0;">
+            <label>ABS</label>
+            <div class="row" style="gap:6px;">
+              <input type="number" id="preAbsNoz" min="0" max="320" value="255" style="width:68px;" oninput="onDraftEdit()" />
+              <span class="slot-meta">/</span>
+              <input type="number" id="preAbsBed" min="0" max="130" value="105" style="width:68px;" oninput="onDraftEdit()" />
+            </div>
+          </div>
         </div>
 
         <div class="row" style="margin-top:12px;">
@@ -899,6 +955,11 @@ function getDraft() {
     use_gifs: document.getElementById('chkUseGifs').checked,
     gif_temps: document.getElementById('chkGifTemps').checked,
     print_gif: document.getElementById('chkPrintGif').checked,
+    presets: {
+      pla:  [Number(document.getElementById('prePlaNoz').value || 210), Number(document.getElementById('prePlaBed').value || 60)],
+      petg: [Number(document.getElementById('prePetgNoz').value || 240), Number(document.getElementById('prePetgBed').value || 80)],
+      abs:  [Number(document.getElementById('preAbsNoz').value || 255), Number(document.getElementById('preAbsBed').value || 105)],
+    },
   };
 }
 
@@ -924,8 +985,32 @@ function applyConfigToForm(c, markDirty = false) {
   if (c.use_gifs !== undefined) document.getElementById('chkUseGifs').checked = !!c.use_gifs;
   if (c.gif_temps !== undefined) document.getElementById('chkGifTemps').checked = !!c.gif_temps;
   if (c.print_gif !== undefined) document.getElementById('chkPrintGif').checked = !!c.print_gif;
+  if (c.presets) {
+    if (c.presets.pla && c.presets.pla.length >= 2) {
+      document.getElementById('prePlaNoz').value = c.presets.pla[0];
+      document.getElementById('prePlaBed').value = c.presets.pla[1];
+    }
+    if (c.presets.petg && c.presets.petg.length >= 2) {
+      document.getElementById('prePetgNoz').value = c.presets.petg[0];
+      document.getElementById('prePetgBed').value = c.presets.petg[1];
+    }
+    if (c.presets.abs && c.presets.abs.length >= 2) {
+      document.getElementById('preAbsNoz').value = c.presets.abs[0];
+      document.getElementById('preAbsBed').value = c.presets.abs[1];
+    }
+  }
   setDirty(markDirty);
   drawSimulator();
+}
+
+async function toggleControlMode(enabled) {
+  try {
+    const res = await api('/api/control/mode', { enabled: !!enabled });
+    toast(res.control_enabled ? 'Touch printer control ENABLED' : 'Touch printer control DISABLED (read-only)');
+    pollTelemetry();
+  } catch (e) {
+    toast('Failed to update control mode: ' + e.message);
+  }
 }
 
 function setDirty(flag) {
@@ -1239,9 +1324,26 @@ function renderTelemetryOnly(s) {
         ? `Klipper UDS Connected (${k.app || 'Klipper'} ${k.version || ''} on ${k.hostname || 'host'})`
         : `Klipper UDS Disconnected (${k.socket || 'searching...'})`;
     const t = k.telemetry || {};
+    const chmTxt = (t.ct !== undefined)
+      ? ` • Chamber: ${t.ct}°${t.ctg !== undefined ? '/' + t.ctg + '°C' : 'C'}`
+      : '';
     document.getElementById('klipperTelem').textContent = t.st
-      ? `State: ${t.st} • Nozzle: ${t.nt}°/${t.ntg}°C • Bed: ${t.bt}°/${t.btg}°C • Speed: ${t.v} mm/s • Accel: ${t.a}`
+      ? `State: ${t.st} • Nozzle: ${t.nt}°/${t.ntg}°C • Bed: ${t.bt}°/${t.btg}°C${chmTxt} • Speed: ${t.v} mm/s • Accel: ${t.a}`
       : 'Waiting for Klipper telemetry...';
+    const chk = document.getElementById('chkControlEnabled');
+    if (chk && s.control_enabled !== undefined) chk.checked = !!s.control_enabled;
+    const capEl = document.getElementById('capPills');
+    if (capEl && s.capabilities) {
+      const caps = s.capabilities;
+      const pills = [];
+      if (caps.has_qgl) pills.push('QGL');
+      if (caps.has_ztilt) pills.push('Z-TILT');
+      if (caps.has_bed_mesh) pills.push('MESH');
+      if (caps.has_chamber) pills.push(caps.has_chamber_heater ? 'CHAMBER HTR' : 'CHAMBER');
+      if (caps.has_load_macro || caps.has_unload_macro) pills.push('FILAMENT');
+      if (caps.can_extrude) pills.push('EXTRUDE OK');
+      capEl.innerHTML = pills.map(p => `<span class="pill installed">${p}</span>`).join('');
+    }
   }
 
   const fw = (s.heartbeat && s.heartbeat.fw) ? `FW v${s.heartbeat.fw}` : (connected ? 'Connected' : 'Waiting');
@@ -1645,6 +1747,16 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     return
                 if route == "/api/device/factory-reset":
                     self._send_json(HTTPStatus.OK, backend.factory_reset_device())
+                    return
+                if route == "/api/control/mode":
+                    if not hasattr(backend, "set_control_enabled"):
+                        raise ValueError("Printer control is only available in embedded Klipper bridge mode")
+                    self._send_json(HTTPStatus.OK, backend.set_control_enabled(bool(body.get("enabled"))))
+                    return
+                if route == "/api/control/action":
+                    if not hasattr(backend, "execute_action"):
+                        raise ValueError("Printer actions are only available in embedded Klipper bridge mode")
+                    self._send_json(HTTPStatus.OK, backend.execute_action(body))
                     return
                 if route == "/api/device/restore-defaults":
                     self._send_json(HTTPStatus.ACCEPTED, backend.start_restore_defaults())

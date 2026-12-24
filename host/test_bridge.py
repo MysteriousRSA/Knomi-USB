@@ -9,11 +9,19 @@ import tempfile
 import unittest
 
 from knomi_usb_bridge import (
+    CAP_BED_MESH,
+    CAP_CAN_EXTRUDE,
+    CAP_CHAMBER_HEATER,
+    CAP_CONTROL_ENABLED,
+    CAP_ZTILT,
     build_telemetry_payload,
+    compute_capabilities,
     crc16_ccitt,
+    detect_chamber_object,
     encode_frame,
     is_printer_active,
     merge_klipper_status,
+    resolve_printer_action,
 )
 from knomi_gifs import (
     HAS_PIL,
@@ -238,6 +246,96 @@ class BridgeTests(unittest.TestCase):
         else:
             with self.assertRaises(ValueError):
                 normalize_gif_for_lvgl(no_gct_gif)
+
+    def test_chamber_detection_capabilities_and_telemetry(self) -> None:
+        avail = {
+            "extruder",
+            "heater_bed",
+            "heater_generic chamber",
+            "z_tilt_ng",
+            "bed_mesh",
+            "gcode_macro LOAD_FILAMENT",
+            "gcode_macro UNLOAD_FILAMENT",
+        }
+        chm_obj, is_htr = detect_chamber_object(avail)
+        self.assertEqual(chm_obj, "heater_generic chamber")
+        self.assertTrue(is_htr)
+
+        status = {
+            "extruder": {"temperature": 210.0, "target": 210.0, "can_extrude": True},
+            "heater_bed": {"temperature": 60.0, "target": 60.0},
+            "heater_generic chamber": {"temperature": 44.3, "target": 50.0},
+            "print_stats": {"state": "standby"},
+            "webhooks": {"state": "ready"},
+        }
+        caps = compute_capabilities(avail, status, control_enabled=True, chamber_obj=chm_obj, chamber_is_heater=is_htr)
+        self.assertTrue(caps["has_ztilt"])
+        self.assertTrue(caps["has_bed_mesh"])
+        self.assertTrue(caps["has_chamber_heater"])
+        self.assertTrue(caps["can_extrude"])
+        self.assertTrue(caps["mask"] & CAP_CONTROL_ENABLED)
+        self.assertTrue(caps["mask"] & CAP_ZTILT)
+        self.assertTrue(caps["mask"] & CAP_BED_MESH)
+        self.assertTrue(caps["mask"] & CAP_CAN_EXTRUDE)
+        self.assertTrue(caps["mask"] & CAP_CHAMBER_HEATER)
+
+        p = build_telemetry_payload(status, seq=11, uds_connected=True, chamber_obj=chm_obj, caps_mask=caps["mask"])
+        self.assertEqual(p["ct"], 44.3)
+        self.assertEqual(p["ctg"], 50.0)
+        self.assertEqual(p["caps"], caps["mask"])
+
+    def test_printer_action_allowlist_and_safety_interlocks(self) -> None:
+        caps = {
+            "has_qgl": False,
+            "has_ztilt": True,
+            "has_bed_mesh": True,
+            "has_chamber_heater": True,
+            "chamber_object": "heater_generic chamber",
+            "has_load_macro": True,
+            "has_unload_macro": False,
+            "can_extrude": False,
+        }
+        # Read-only mode blocks everything
+        g, _, err = resolve_printer_action({"act": "home"}, caps, control_enabled=False)
+        self.assertIsNone(g)
+        self.assertIn("READ-ONLY", err)
+
+        # Level maps dynamically to Z_TILT_ADJUST
+        g, msg, err = resolve_printer_action({"act": "level"}, caps, control_enabled=True)
+        self.assertEqual(g, "Z_TILT_ADJUST")
+        self.assertEqual(err, "")
+
+        # Cold extrusion is strictly blocked
+        g, _, err = resolve_printer_action({"act": "extrude", "dist": 25}, caps, control_enabled=True)
+        self.assertIsNone(g)
+        self.assertIn("HEAT", err)
+
+        # Hot extrusion clamps safely
+        caps["can_extrude"] = True
+        g, msg, err = resolve_printer_action({"act": "extrude", "dist": 500, "speed": 9999}, caps, control_enabled=True)
+        self.assertIn("G1 E100.0 F600", g or "")
+        self.assertEqual(err, "")
+
+        # Temperature clamping + chamber heater support
+        g, _, _ = resolve_printer_action({"act": "set_temp", "heater": "extruder", "target": 999}, caps, control_enabled=True)
+        self.assertEqual(g, "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=320")
+        g, _, _ = resolve_printer_action({"act": "set_temp", "heater": "chamber", "target": 55}, caps, control_enabled=True)
+        self.assertEqual(g, "SET_HEATER_TEMPERATURE HEATER=chamber TARGET=55")
+
+        # Unknown / arbitrary injection rejected
+        g, _, err = resolve_printer_action({"act": "FIRMWARE_RESTART"}, caps, control_enabled=True)
+        self.assertIsNone(g)
+        self.assertTrue(err.startswith("UNKNOWN"))
+
+    def test_preheat_presets_preserved_in_share_code(self) -> None:
+        cfg = {
+            "accent": "#C02F30",
+            "presets": {"pla": [205, 55], "petg": [235, 75], "abs": [260, 100]},
+        }
+        code = encode_share_code("Custom Temps", cfg)
+        decoded = decode_share_payload(code)
+        self.assertEqual(decoded["config"]["presets"]["pla"], [205, 55])
+        self.assertEqual(decoded["config"]["presets"]["abs"], [260, 100])
 
 
 if __name__ == "__main__":

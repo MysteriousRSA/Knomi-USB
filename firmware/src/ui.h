@@ -13,6 +13,7 @@ void ui_set_page(uint8_t page);
 void ui_next_page(int8_t delta);
 uint8_t ui_get_page();
 void ui_stop_gif();
+void ui_show_toast(const char *msg, bool ok, uint32_t now_ms);
 void ui_update(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms, bool is_stale);
 
 #endif  // UI_H

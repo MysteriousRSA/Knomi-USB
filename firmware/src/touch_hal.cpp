@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <lvgl.h>
 #include <stdlib.h>
 
 #include "pinout_knomi_v2.h"
@@ -23,7 +24,8 @@ constexpr uint8_t GESTURE_LEFT  = 0x03;
 constexpr uint8_t GESTURE_RIGHT = 0x04;
 constexpr uint8_t GESTURE_CLICK = 0x05;
 
-constexpr uint32_t DEBOUNCE_MS = 320;
+constexpr uint32_t DEBOUNCE_MS = 280;
+constexpr int16_t  SWIPE_MIN_PX = 34;
 
 volatile bool g_irq_flag = false;
 bool g_initialized = false;
@@ -34,8 +36,13 @@ int16_t g_start_x = 0;
 int16_t g_start_y = 0;
 int16_t g_last_x = 0;
 int16_t g_last_y = 0;
+int16_t g_lv_x = 120;
+int16_t g_lv_y = 120;
+bool g_lv_pressed = false;
 uint32_t g_last_action_ms = 0;
 uint32_t g_last_touch_ms = 0;
+lv_indev_drv_t g_indev_drv;
+bool g_lvgl_registered = false;
 
 void IRAM_ATTR on_touch_irq() {
     g_irq_flag = true;
@@ -64,17 +71,36 @@ bool read_regs(uint8_t reg, uint8_t *buf, size_t len) {
     return true;
 }
 
-TouchAction map_delta_to_action(int16_t dx, int16_t dy) {
-    // Project physical touch delta onto the rotated screen's horizontal axis
-    int16_t sx = dx;
+void map_point_rotated(int16_t x, int16_t y, int16_t &sx, int16_t &sy) {
+    if (x < 0) x = 0;
+    if (x > 239) x = 239;
+    if (y < 0) y = 0;
+    if (y > 239) y = 239;
     switch (g_rotation & 3U) {
-        case 0: sx =  dx; break;  // 0 deg
-        case 1: sx =  dy; break;  // 90 deg CW
-        case 2: sx = -dx; break;  // 180 deg
-        case 3: sx = -dy; break;  // 270 deg CW
+        case 0: sx = x;       sy = y;       break;
+        case 1: sx = y;       sy = 239 - x; break;
+        case 2: sx = 239 - x; sy = 239 - y; break;
+        case 3: sx = 239 - y; sy = x;       break;
     }
-    if (sx <= -32) return TouchAction::SwipeLeft;
-    if (sx >=  32) return TouchAction::SwipeRight;
+}
+
+TouchAction map_delta_to_action(int16_t dx, int16_t dy) {
+    int16_t sdx = dx;
+    int16_t sdy = dy;
+    switch (g_rotation & 3U) {
+        case 0: sdx =  dx; sdy =  dy; break;
+        case 1: sdx =  dy; sdy = -dx; break;
+        case 2: sdx = -dx; sdy = -dy; break;
+        case 3: sdx = -dy; sdy =  dx; break;
+    }
+    const int16_t ax = abs(sdx);
+    const int16_t ay = abs(sdy);
+    if (ax >= SWIPE_MIN_PX && ax >= ay) {
+        return (sdx < 0) ? TouchAction::SwipeLeft : TouchAction::SwipeRight;
+    }
+    if (ay >= SWIPE_MIN_PX && ay > ax) {
+        return (sdy < 0) ? TouchAction::SwipeUp : TouchAction::SwipeDown;
+    }
     return TouchAction::Tap;
 }
 
@@ -90,6 +116,13 @@ TouchAction map_hw_gesture(uint8_t gesture) {
 
     const TouchAction act = map_delta_to_action(dx, dy);
     return (act == TouchAction::Tap) ? TouchAction::None : act;
+}
+
+void lvgl_touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
+    (void)drv;
+    data->point.x = g_lv_x;
+    data->point.y = g_lv_y;
+    data->state = g_lv_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 }  // namespace
@@ -117,6 +150,15 @@ bool touch_hal_init() {
     return true;
 }
 
+void touch_hal_register_lvgl() {
+    if (g_lvgl_registered) return;
+    lv_indev_drv_init(&g_indev_drv);
+    g_indev_drv.type = LV_INDEV_TYPE_POINTER;
+    g_indev_drv.read_cb = lvgl_touch_read_cb;
+    lv_indev_drv_register(&g_indev_drv);
+    g_lvgl_registered = true;
+}
+
 void touch_hal_set_rotation(uint8_t rot) {
     g_rotation = rot & 3U;
 }
@@ -126,8 +168,9 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
         return TouchAction::None;
     }
 
-    if (g_touch_down && (now_ms - g_last_touch_ms) > 150) {
+    if (g_touch_down && (now_ms - g_last_touch_ms) > 140) {
         g_touch_down = false;
+        g_lv_pressed = false;
         if ((now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
             g_last_action_ms = now_ms;
             return map_delta_to_action(g_last_x - g_start_x, g_last_y - g_start_y);
@@ -149,16 +192,9 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
     const int16_t x = static_cast<int16_t>(((raw[2] & 0x0F) << 8) | raw[3]);
     const int16_t y = static_cast<int16_t>(((raw[4] & 0x0F) << 8) | raw[5]);
 
-    if ((now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
-        const TouchAction hw = map_hw_gesture(gesture);
-        if (hw != TouchAction::None) {
-            g_touch_down = false;
-            g_last_action_ms = now_ms;
-            return hw;
-        }
-    }
-
     if (finger > 0) {
+        map_point_rotated(x, y, g_lv_x, g_lv_y);
+        g_lv_pressed = true;
         if (!g_touch_down) {
             g_touch_down = true;
             g_start_x = x;
@@ -169,9 +205,20 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
         g_last_touch_ms = now_ms;
     } else if (g_touch_down) {
         g_touch_down = false;
+        g_lv_pressed = false;
         if ((now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
             g_last_action_ms = now_ms;
             return map_delta_to_action(g_last_x - g_start_x, g_last_y - g_start_y);
+        }
+    } else {
+        g_lv_pressed = false;
+    }
+
+    if (finger == 0 && (now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
+        const TouchAction hw = map_hw_gesture(gesture);
+        if (hw != TouchAction::None) {
+            g_last_action_ms = now_ms;
+            return hw;
         }
     }
 

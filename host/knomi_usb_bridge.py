@@ -52,7 +52,7 @@ except ImportError:
 LOG = logging.getLogger("knomi_usb_bridge")
 
 SUBSCRIPTION_SPEC: dict[str, Optional[list[str]]] = {
-    "extruder": ["temperature", "target"],
+    "extruder": ["temperature", "target", "can_extrude"],
     "heater_bed": ["temperature", "target"],
     "print_stats": ["state", "filament_used", "print_duration"],
     "display_status": ["progress"],
@@ -63,6 +63,16 @@ SUBSCRIPTION_SPEC: dict[str, Optional[list[str]]] = {
     "idle_timeout": ["state"],
     "gcode_macro _KNOMI_STATUS": None,
 }
+
+# Capability bitmask shared with firmware `protocol.h`
+CAP_CONTROL_ENABLED = 1 << 0
+CAP_QGL             = 1 << 1
+CAP_ZTILT           = 1 << 2
+CAP_BED_MESH        = 1 << 3
+CAP_CAN_EXTRUDE     = 1 << 4
+CAP_LOAD_MACRO      = 1 << 5
+CAP_UNLOAD_MACRO    = 1 << 6
+CAP_CHAMBER_HEATER  = 1 << 7
 
 DEFAULT_SOCKET_CANDIDATES = (
     "/tmp/klippy_uds",
@@ -194,11 +204,164 @@ def is_printer_active(payload: dict[str, Any]) -> bool:
     return False
 
 
+def detect_chamber_object(available: set[str]) -> tuple[Optional[str], bool]:
+    """Find best chamber heater/fan/sensor object from Klipper `objects/list`. Returns (obj_name, is_heater)."""
+    if "heater_generic chamber" in available:
+        return "heater_generic chamber", True
+    for name in sorted(available):
+        if name.startswith("heater_generic ") and "chamber" in name.lower():
+            return name, True
+    if "temperature_fan chamber_fan" in available:
+        return "temperature_fan chamber_fan", False
+    for name in sorted(available):
+        if name.startswith("temperature_fan ") and "chamber" in name.lower():
+            return name, False
+    for name in sorted(available):
+        if name.startswith("temperature_sensor ") and "chamber" in name.lower():
+            return name, False
+    return None, False
+
+
+def compute_capabilities(
+    available: set[str],
+    status: dict[str, dict[str, Any]],
+    control_enabled: bool,
+    chamber_obj: Optional[str] = None,
+    chamber_is_heater: bool = False,
+) -> dict[str, Any]:
+    has_qgl = "quad_gantry_level" in available
+    has_ztilt = ("z_tilt" in available) or ("z_tilt_ng" in available)
+    has_bed_mesh = ("bed_mesh" in available) or ("gcode_macro BED_MESH_CALIBRATE" in available)
+    has_load = "gcode_macro LOAD_FILAMENT" in available
+    has_unload = "gcode_macro UNLOAD_FILAMENT" in available
+    has_fan = "fan" in available
+    extruder = status.get("extruder", {})
+    can_extrude = bool(extruder.get("can_extrude", False))
+
+    mask = 0
+    if control_enabled:
+        mask |= CAP_CONTROL_ENABLED
+    if has_qgl:
+        mask |= CAP_QGL
+    if has_ztilt:
+        mask |= CAP_ZTILT
+    if has_bed_mesh:
+        mask |= CAP_BED_MESH
+    if can_extrude:
+        mask |= CAP_CAN_EXTRUDE
+    if has_load:
+        mask |= CAP_LOAD_MACRO
+    if has_unload:
+        mask |= CAP_UNLOAD_MACRO
+    if chamber_is_heater:
+        mask |= CAP_CHAMBER_HEATER
+
+    return {
+        "control_enabled": control_enabled,
+        "has_qgl": has_qgl,
+        "has_ztilt": has_ztilt,
+        "has_bed_mesh": has_bed_mesh,
+        "has_fan": has_fan,
+        "has_load_macro": has_load,
+        "has_unload_macro": has_unload,
+        "has_chamber": bool(chamber_obj),
+        "chamber_object": chamber_obj,
+        "has_chamber_heater": chamber_is_heater,
+        "can_extrude": can_extrude,
+        "mask": mask,
+    }
+
+
+def resolve_printer_action(
+    action_obj: dict[str, Any],
+    caps: dict[str, Any],
+    control_enabled: bool,
+) -> tuple[Optional[str], str, str]:
+    """Validate an allowlisted `@K1A` action and translate it into safe Klipper G-code.
+
+    Returns `(gcode_script_or_None, ok_toast_message, error_message)`.
+    """
+    if not control_enabled:
+        return None, "", "READ-ONLY MODE"
+
+    act = str(action_obj.get("act") or "").strip().lower()
+    if act == "home":
+        return "G28", "HOMING...", ""
+    if act == "level":
+        if caps.get("has_qgl"):
+            return "QUAD_GANTRY_LEVEL", "QGL LEVELING", ""
+        if caps.get("has_ztilt"):
+            return "Z_TILT_ADJUST", "Z-TILT LEVELING", ""
+        return None, "", "NO LEVELING CFG"
+    if act == "bed_mesh":
+        if not caps.get("has_bed_mesh"):
+            return None, "", "NO BED MESH CFG"
+        return "BED_MESH_CALIBRATE", "BED MESHING...", ""
+    if act == "motors_off":
+        return "M84", "MOTORS OFF", ""
+    if act == "cooldown":
+        return "TURN_OFF_HEATERS", "HEATERS OFF", ""
+    if act == "pause":
+        return "PAUSE", "PAUSING PRINT", ""
+    if act == "resume":
+        return "RESUME", "RESUMING PRINT", ""
+    if act == "cancel":
+        return "CANCEL_PRINT", "CANCELLING PRINT", ""
+    if act == "load_filament":
+        if not caps.get("has_load_macro"):
+            return None, "", "NO LOAD MACRO"
+        return "LOAD_FILAMENT", "LOADING FILAMENT", ""
+    if act == "unload_filament":
+        if not caps.get("has_unload_macro"):
+            return None, "", "NO UNLOAD MACRO"
+        return "UNLOAD_FILAMENT", "UNLOADING...", ""
+    if act == "set_temp":
+        heater = str(action_obj.get("heater") or "").strip().lower()
+        limits = {"extruder": (0, 320, "extruder", "NOZ"), "heater_bed": (0, 130, "heater_bed", "BED")}
+        if caps.get("has_chamber_heater") and caps.get("chamber_object"):
+            chm_name = str(caps["chamber_object"]).split(" ", 1)[-1]
+            limits["chamber"] = (0, 80, chm_name, "CHM")
+        if heater not in limits:
+            return None, "", "INVALID HEATER"
+        lo, hi, klipper_heater, label = limits[heater]
+        target = int(round(max(lo, min(hi, _safe_float(action_obj.get("target"), 0.0)))))
+        script = f"SET_HEATER_TEMPERATURE HEATER={klipper_heater} TARGET={target}"
+        msg = f"{label} -> {target}C" if target > 0 else f"{label} OFF"
+        return script, msg, ""
+    if act == "preheat":
+        noz = int(round(max(0.0, min(320.0, _safe_float(action_obj.get("nozzle"), 0.0)))))
+        bed = int(round(max(0.0, min(130.0, _safe_float(action_obj.get("bed"), 0.0)))))
+        script = (
+            f"SET_HEATER_TEMPERATURE HEATER=extruder TARGET={noz}\n"
+            f"SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={bed}"
+        )
+        return script, f"PREHEAT {noz}/{bed}C", ""
+    if act == "extrude":
+        if not caps.get("can_extrude"):
+            return None, "", "HEAT NOZZLE FIRST"
+        dist = round(max(-100.0, min(100.0, _safe_float(action_obj.get("dist"), 0.0))), 1)
+        if abs(dist) < 0.5:
+            return None, "", "INVALID DIST"
+        speed = int(round(max(60.0, min(600.0, _safe_float(action_obj.get("speed"), 300.0)))))
+        script = (
+            "SAVE_GCODE_STATE NAME=KNOMI_EXT\n"
+            "M83\n"
+            f"G1 E{dist:.1f} F{speed}\n"
+            "RESTORE_GCODE_STATE NAME=KNOMI_EXT"
+        )
+        verb = "EXTRUDE" if dist > 0 else "RETRACT"
+        return script, f"{verb} {abs(dist):.0f}mm", ""
+
+    return None, "", f"UNKNOWN: {act[:12]}"
+
+
 def build_telemetry_payload(
     status: dict[str, dict[str, Any]],
     seq: int,
     uds_connected: bool,
     backlight: Optional[int] = None,
+    chamber_obj: Optional[str] = None,
+    caps_mask: int = 0,
 ) -> dict[str, Any]:
     extruder = status.get("extruder", {})
     bed = status.get("heater_bed", {})
@@ -247,6 +410,14 @@ def build_telemetry_payload(
         "a": round(_safe_float(toolhead.get("max_accel"), 0.0), 0),
         "fu": round(_safe_float(print_stats.get("filament_used"), 0.0), 1),
     }
+    if uds_connected and chamber_obj and chamber_obj in status:
+        chm = status.get(chamber_obj, {})
+        if isinstance(chm, dict) and "temperature" in chm:
+            payload["ct"] = round(_safe_float(chm.get("temperature"), 0.0), 1)
+            if "target" in chm:
+                payload["ctg"] = round(_safe_float(chm.get("target"), 0.0), 1)
+    if uds_connected and caps_mask:
+        payload["caps"] = int(caps_mask)
     if activity:
         payload["act"] = activity
     if backlight is not None:
@@ -264,7 +435,7 @@ def merge_klipper_status(cache: dict[str, dict[str, Any]], patch: dict[str, Any]
 
 
 class KlipperUDSClient:
-    """Read-only non-blocking client for Klipper's 0x03-framed Unix domain socket."""
+    """Non-blocking client for Klipper's 0x03-framed Unix domain socket."""
 
     def __init__(self, socket_path: Optional[str]) -> None:
         self.configured_path = socket_path
@@ -273,12 +444,64 @@ class KlipperUDSClient:
         self.rx_buf = bytearray()
         self.status: dict[str, dict[str, Any]] = {}
         self.info: dict[str, Any] = {}
+        self.available_objects: set[str] = set()
+        self.chamber_object: Optional[str] = None
+        self.chamber_is_heater: bool = False
         self.connected = False
         self.subscribed = False
         self._req_id = 0
         self._pending: dict[int, str] = {}
         self._next_retry_at = 0.0
         self._backoff = 0.5
+
+    def get_capabilities(self, control_enabled: bool) -> dict[str, Any]:
+        return compute_capabilities(
+            self.available_objects,
+            self.status,
+            control_enabled=control_enabled,
+            chamber_obj=self.chamber_object,
+            chamber_is_heater=self.chamber_is_heater,
+        )
+
+    def send_gcode(self, script: str, timeout: float = 12.0) -> tuple[bool, str]:
+        """Execute an allowlisted G-code script over a dedicated UDS RPC connection without blocking telemetry."""
+        path = self.active_path or self.configured_path or discover_klipper_socket()
+        if not path:
+            return False, "KLIPPER OFFLINE"
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(timeout)
+            s.connect(path)
+            req = json.dumps(
+                {"id": 1, "method": "gcode/script", "params": {"script": script}},
+                separators=(",", ":"),
+            ).encode("utf-8") + b"\x03"
+            s.sendall(req)
+            buf = bytearray()
+            while b"\x03" not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            if b"\x03" not in buf:
+                return False, "NO KLIPPER REPLY"
+            raw = bytes(buf[: buf.index(b"\x03")])
+            resp = json.loads(raw.decode("utf-8"))
+            if "error" in resp:
+                err = resp["error"]
+                msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                return False, msg.strip()[:36] or "KLIPPER ERROR"
+            return True, ""
+        except socket.timeout:
+            # Long-running macros (G28/Z_TILT/BED_MESH) may take longer than RPC timeout while executing fine
+            return True, ""
+        except OSError as exc:
+            return False, str(exc)[:36]
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
 
     def close(self) -> None:
         if self.sock is not None:
@@ -414,8 +637,21 @@ class KlipperUDSClient:
 
             if method == "objects/list" and isinstance(result, dict):
                 available = set(result.get("objects", []))
+                self.available_objects = available
+                self.chamber_object, self.chamber_is_heater = detect_chamber_object(available)
                 sub_objects = {k: v for k, v in SUBSCRIPTION_SPEC.items() if k in available}
-                LOG.info("Subscribing to %d Klipper objects: %s", len(sub_objects), sorted(sub_objects))
+                if self.chamber_object:
+                    sub_objects[self.chamber_object] = (
+                        ["temperature", "target"]
+                        if (self.chamber_is_heater or self.chamber_object.startswith("temperature_fan "))
+                        else ["temperature"]
+                    )
+                LOG.info(
+                    "Subscribing to %d Klipper objects (chamber=%s): %s",
+                    len(sub_objects),
+                    self.chamber_object or "none",
+                    sorted(sub_objects),
+                )
                 try:
                     self._send_request(
                         "objects/subscribe",
@@ -661,9 +897,10 @@ class NonResettingSerial:
 class BridgeController:
     """Thread-safe shared handle allowing the embedded Web UI to manage the live KNOMI over USB-C."""
 
-    def __init__(self, uds: KlipperUDSClient, ser: Optional[NonResettingSerial]) -> None:
+    def __init__(self, uds: KlipperUDSClient, ser: Optional[NonResettingSerial], allow_control: bool = True) -> None:
         self.uds = uds
         self.ser = ser
+        self.control_enabled = bool(allow_control)
         self.serial_lock = threading.RLock()
         self.last_heartbeat: Optional[dict[str, Any]] = None
         self.last_payload: Optional[dict[str, Any]] = None
@@ -684,6 +921,56 @@ class BridgeController:
             "message": "",
             "error": "",
         }
+
+    def get_capabilities(self) -> dict[str, Any]:
+        return self.uds.get_capabilities(self.control_enabled)
+
+    def set_control_enabled(self, enabled: bool) -> dict[str, Any]:
+        self.control_enabled = bool(enabled)
+        LOG.info("Touch printer control %s", "ENABLED" if self.control_enabled else "DISABLED (read-only)")
+        return {"ok": 1, "control_enabled": self.control_enabled, "capabilities": self.get_capabilities()}
+
+    def _send_action_reply(self, req_id: int, ok: bool, msg: str = "", err: str = "") -> None:
+        if self.ser is None:
+            return
+        payload: dict[str, Any] = {"id": req_id, "ok": 1 if ok else 0}
+        if msg:
+            payload["msg"] = msg[:32]
+        if err:
+            payload["err"] = err[:32]
+        frame = encode_prefixed_frame("@K1AR", payload)
+        with self.serial_lock:
+            if self.ser.is_open:
+                self.ser.write_frame(frame)
+
+    def execute_action(self, action_obj: dict[str, Any], notify_display: bool = False) -> dict[str, Any]:
+        req_id = int(action_obj.get("id") or 0)
+        caps = self.get_capabilities()
+        script, ok_msg, err_msg = resolve_printer_action(action_obj, caps, self.control_enabled)
+        if script is None:
+            LOG.warning("Rejected printer action %s: %s", action_obj, err_msg)
+            if notify_display:
+                self._send_action_reply(req_id, False, err=err_msg)
+            return {"ok": 0, "id": req_id, "error": err_msg}
+
+        LOG.info("Executing Klipper action %s -> %s", action_obj.get("act"), script.replace("\n", " ; "))
+        if notify_display:
+            self._send_action_reply(req_id, True, msg=ok_msg)
+        ok, klipper_err = self.uds.send_gcode(script)
+        if not ok:
+            LOG.warning("Klipper G-code failed (%s): %s", script.replace("\n", " ; "), klipper_err)
+            if notify_display:
+                self._send_action_reply(req_id, False, err=klipper_err or "KLIPPER ERR")
+            return {"ok": 0, "id": req_id, "error": klipper_err or "KLIPPER ERR"}
+        return {"ok": 1, "id": req_id, "msg": ok_msg}
+
+    def handle_device_action_async(self, action_obj: dict[str, Any]) -> None:
+        threading.Thread(
+            target=self.execute_action,
+            args=(action_obj, True),
+            name=f"knomi-act-{action_obj.get('id', 0)}",
+            daemon=True,
+        ).start()
 
     def invalidate_cache(self) -> None:
         self._cached_config = None
@@ -738,6 +1025,10 @@ class BridgeController:
                     hb = parse_prefixed_reply(line, "@K1R")
                     if hb:
                         self.last_heartbeat = hb
+                        continue
+                    act_req = parse_prefixed_reply(line, "@K1A")
+                    if act_req:
+                        self.handle_device_action_async(act_req)
                 if not self.ser.write_frame(frame):
                     self.invalidate_cache()
                     raise OSError("Serial write failed")
@@ -747,6 +1038,10 @@ class BridgeController:
                         hb = parse_prefixed_reply(line, "@K1R")
                         if hb:
                             self.last_heartbeat = hb
+                            continue
+                        act_req = parse_prefixed_reply(line, "@K1A")
+                        if act_req:
+                            self.handle_device_action_async(act_req)
                             continue
                         rep = parse_prefixed_reply(line, reply_prefix)
                         if rep is not None:
@@ -1013,6 +1308,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--web-host", default="0.0.0.0", help="Embedded Config Studio bind host (default: 0.0.0.0)")
     parser.add_argument("--web-port", type=int, default=0, help="Enable embedded Config Studio Web UI on this port (e.g. 6969; 0 disables)")
     parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Disable touchscreen Klipper G-code control (monitor-only mode; default allows allowlisted touch controls)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Read Klipper UDS and print telemetry to stdout without opening any serial port",
@@ -1049,7 +1349,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     uds = KlipperUDSClient(args.socket)
     ser = None if args.dry_run else NonResettingSerial(args.serial_port, args.serial_vid_pid, args.baud)
-    ctrl = BridgeController(uds, ser)
+    ctrl = BridgeController(uds, ser, allow_control=not args.read_only)
 
     web_server = None
     if args.web_port > 0 and not args.dry_run:
@@ -1097,6 +1397,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                             if hb:
                                 ctrl.last_heartbeat = hb
                                 LOG.debug("KNOMI heartbeat: %s", rx_line)
+                                continue
+                            act_req = parse_prefixed_reply(rx_line, "@K1A")
+                            if act_req:
+                                ctrl.handle_device_action_async(act_req)
 
             now = time.monotonic()
             # Trigger immediate TX if preview or state/target changed while throttled
@@ -1104,13 +1408,24 @@ def main(argv: Optional[list[str]] = None) -> int:
             if preview is not None:
                 candidate = preview
             else:
+                caps = ctrl.get_capabilities()
                 candidate = build_telemetry_payload(
                     uds.status,
                     seq=seq + 1,
                     uds_connected=uds.connected,
                     backlight=args.backlight,
+                    chamber_obj=uds.chamber_object,
+                    caps_mask=caps["mask"],
                 )
-            sig = (candidate.get("st"), candidate.get("ks"), candidate.get("act"), candidate.get("ntg"), candidate.get("btg"))
+            sig = (
+                candidate.get("st"),
+                candidate.get("ks"),
+                candidate.get("act"),
+                candidate.get("ntg"),
+                candidate.get("btg"),
+                candidate.get("ctg"),
+                candidate.get("caps"),
+            )
             urgent = (preview is not None and (now >= next_tx - 0.5)) or (uds_changed and sig != last_sent_sig)
 
             if now >= next_tx or urgent:

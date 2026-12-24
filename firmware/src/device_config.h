@@ -17,6 +17,12 @@ struct DeviceConfig {
     bool     use_gifs;         // Play installed LittleFS GIFs when available
     bool     print_gif;        // Use printing.gif during printing instead of 360% gauge
     bool     gif_temps;        // Show compact N/B temperature pill below standby GIFs
+    uint16_t pla_noz;          // Configurable PLA nozzle preset (°C, default 210)
+    uint16_t pla_bed;          // Configurable PLA bed preset (°C, default 60)
+    uint16_t petg_noz;         // Configurable PETG nozzle preset (°C, default 240)
+    uint16_t petg_bed;         // Configurable PETG bed preset (°C, default 80)
+    uint16_t abs_noz;          // Configurable ABS nozzle preset (°C, default 255)
+    uint16_t abs_bed;          // Configurable ABS bed preset (°C, default 105)
 };
 
 void device_config_defaults(DeviceConfig &cfg);

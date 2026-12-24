@@ -35,13 +35,14 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
     format_hex_color(cfg.bed_hex, c_bed, sizeof(c_bed));
     format_hex_color(cfg.bg_hex, c_bg, sizeof(c_bg));
 
-    char body[384];
+    char body[480];
     int n = snprintf(
         body,
         sizeof(body),
         "@K1CR,{\"op\":\"%s\",\"ok\":%u,\"accent\":\"%s\",\"value\":\"%s\",\"bed\":\"%s\",\"bg\":\"%s\","
         "\"brightness\":%u,\"stale_brightness\":%u,\"rotation\":%u,\"default_page\":%u,"
-        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s}",
+        "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s,"
+        "\"presets\":{\"pla\":[%u,%u],\"petg\":[%u,%u],\"abs\":[%u,%u]}}",
         op,
         ok ? 1U : 0U,
         c_acc,
@@ -54,7 +55,13 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         static_cast<unsigned>(cfg.default_page),
         cfg.use_gifs ? "true" : "false",
         cfg.print_gif ? "true" : "false",
-        cfg.gif_temps ? "true" : "false"
+        cfg.gif_temps ? "true" : "false",
+        static_cast<unsigned>(cfg.pla_noz),
+        static_cast<unsigned>(cfg.pla_bed),
+        static_cast<unsigned>(cfg.petg_noz),
+        static_cast<unsigned>(cfg.petg_bed),
+        static_cast<unsigned>(cfg.abs_noz),
+        static_cast<unsigned>(cfg.abs_bed)
     );
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) {
         out[0] = '\0';
@@ -62,6 +69,12 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
     }
     uint16_t crc = protocol_crc16_ccitt(reinterpret_cast<const uint8_t *>(body), static_cast<size_t>(n));
     snprintf(out, out_size, "%s*%04X\n", body, crc);
+}
+
+uint16_t clamp_temp(int v, int hi) {
+    if (v < 0) return 0;
+    if (v > hi) return static_cast<uint16_t>(hi);
+    return static_cast<uint16_t>(v);
 }
 
 void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
@@ -97,6 +110,22 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
     if (obj.containsKey("use_gifs"))  cfg.use_gifs  = obj["use_gifs"].as<bool>();
     if (obj.containsKey("print_gif")) cfg.print_gif = obj["print_gif"].as<bool>();
     if (obj.containsKey("gif_temps")) cfg.gif_temps = obj["gif_temps"].as<bool>();
+
+    if (obj.containsKey("presets") && obj["presets"].is<JsonObject>()) {
+        JsonObject pr = obj["presets"].as<JsonObject>();
+        if (pr["pla"].is<JsonArray>() && pr["pla"].size() >= 2) {
+            cfg.pla_noz = clamp_temp(pr["pla"][0].as<int>(), 320);
+            cfg.pla_bed = clamp_temp(pr["pla"][1].as<int>(), 130);
+        }
+        if (pr["petg"].is<JsonArray>() && pr["petg"].size() >= 2) {
+            cfg.petg_noz = clamp_temp(pr["petg"][0].as<int>(), 320);
+            cfg.petg_bed = clamp_temp(pr["petg"][1].as<int>(), 130);
+        }
+        if (pr["abs"].is<JsonArray>() && pr["abs"].size() >= 2) {
+            cfg.abs_noz = clamp_temp(pr["abs"][0].as<int>(), 320);
+            cfg.abs_bed = clamp_temp(pr["abs"][1].as<int>(), 130);
+        }
+    }
 }
 
 }  // namespace
@@ -113,6 +142,12 @@ void device_config_defaults(DeviceConfig &cfg) {
     cfg.use_gifs         = true;
     cfg.print_gif        = false;
     cfg.gif_temps        = true;
+    cfg.pla_noz          = 210;
+    cfg.pla_bed          = 60;
+    cfg.petg_noz         = 240;
+    cfg.petg_bed         = 80;
+    cfg.abs_noz          = 255;
+    cfg.abs_bed          = 105;
 }
 
 bool device_config_load(DeviceConfig &cfg) {
@@ -124,7 +159,7 @@ bool device_config_load(DeviceConfig &cfg) {
     if (!f) {
         return false;
     }
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<768> doc;
     DeserializationError err = deserializeJson(doc, f);
     f.close();
     if (err || !doc.is<JsonObject>()) {
@@ -144,7 +179,7 @@ bool device_config_save(const DeviceConfig &cfg) {
     format_hex_color(cfg.bed_hex, c_bed, sizeof(c_bed));
     format_hex_color(cfg.bg_hex, c_bg, sizeof(c_bg));
 
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<768> doc;
     doc["accent"]           = c_acc;
     doc["value"]            = c_val;
     doc["bed"]              = c_bed;
@@ -156,6 +191,13 @@ bool device_config_save(const DeviceConfig &cfg) {
     doc["use_gifs"]         = cfg.use_gifs;
     doc["print_gif"]        = cfg.print_gif;
     doc["gif_temps"]        = cfg.gif_temps;
+    JsonObject pr = doc.createNestedObject("presets");
+    JsonArray pla = pr.createNestedArray("pla");
+    pla.add(cfg.pla_noz); pla.add(cfg.pla_bed);
+    JsonArray petg = pr.createNestedArray("petg");
+    petg.add(cfg.petg_noz); petg.add(cfg.petg_bed);
+    JsonArray abs_a = pr.createNestedArray("abs");
+    abs_a.add(cfg.abs_noz); abs_a.add(cfg.abs_bed);
 
     File f = LittleFS.open(CONFIG_PATH, "w");
     if (!f) {
@@ -179,7 +221,7 @@ void device_config_handle_command(
     reboot_requested = false;
     reply_out[0] = '\0';
 
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<768> doc;
     if (deserializeJson(doc, json_str) || !doc.is<JsonObject>()) {
         format_cfg_reply(cfg, "err", false, reply_out, reply_out_size);
         return;

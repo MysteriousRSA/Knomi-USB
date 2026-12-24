@@ -56,7 +56,7 @@ FrameKind process_line(
         return FrameKind::None;
     }
 
-    // Find start of any @K1 frame (@K1, / @K1G, / @K1C,)
+    // Find start of any @K1 frame (@K1, / @K1G, / @K1C, / @K1AR,)
     char *start = strstr(line, "@K1");
     if (!start) {
         return FrameKind::None;
@@ -73,6 +73,9 @@ FrameKind process_line(
     } else if (strncmp(start, "@K1C,", 5) == 0) {
         kind = FrameKind::ConfigCommand;
         prefix_len = 5;
+    } else if (strncmp(start, "@K1AR,", 6) == 0) {
+        kind = FrameKind::ActionReply;
+        prefix_len = 6;
     } else {
         return FrameKind::None;
     }
@@ -99,7 +102,7 @@ FrameKind process_line(
     *star = '\0';
     const char *json_str = start + prefix_len;
 
-    if (kind == FrameKind::GifCommand || kind == FrameKind::ConfigCommand) {
+    if (kind == FrameKind::GifCommand || kind == FrameKind::ConfigCommand || kind == FrameKind::ActionReply) {
         if (cmd_json_out && cmd_json_size > 0) {
             strncpy(cmd_json_out, json_str, cmd_json_size - 1);
             cmd_json_out[cmd_json_size - 1] = '\0';
@@ -107,7 +110,7 @@ FrameKind process_line(
         return kind;
     }
 
-    StaticJsonDocument<512> doc;
+    StaticJsonDocument<768> doc;
     DeserializationError err = deserializeJson(doc, json_str);
     if (err || !doc.is<JsonObject>()) {
         state.bad_frames++;
@@ -123,6 +126,16 @@ FrameKind process_line(
     state.nozzle_target     = doc["ntg"] | 0.0f;
     state.bed_temp          = doc["bt"]  | state.bed_temp;
     state.bed_target        = doc["btg"] | 0.0f;
+    if (doc.containsKey("ct")) {
+        state.has_chamber   = true;
+        state.chamber_temp  = doc["ct"].as<float>();
+        state.chamber_target = doc["ctg"] | 0.0f;
+    } else {
+        state.has_chamber   = false;
+        state.chamber_temp  = 0.0f;
+        state.chamber_target = 0.0f;
+    }
+    state.caps              = doc["caps"] | state.caps;
     state.progress          = doc["pr"]  | 0.0f;
     state.live_velocity     = doc["v"]   | 0.0f;
     state.live_extruder_vel = doc["ev"]  | 0.0f;
@@ -219,6 +232,41 @@ size_t protocol_format_heartbeat(const TelemetryState &state, bool is_stale, cha
         static_cast<unsigned long>(state.bad_frames),
         is_stale ? 1U : 0U
     );
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) {
+        return 0;
+    }
+    uint16_t crc = protocol_crc16_ccitt(reinterpret_cast<const uint8_t *>(body), static_cast<size_t>(n));
+    int total = snprintf(out, out_size, "%s*%04X\n", body, crc);
+    if (total <= 0 || static_cast<size_t>(total) >= out_size) {
+        return 0;
+    }
+    return static_cast<size_t>(total);
+}
+
+size_t protocol_format_action(uint32_t id, const char *act, const char *extra_fields, char *out, size_t out_size) {
+    if (!act || act[0] == '\0' || !out || out_size < 32) {
+        return 0;
+    }
+    char body[240];
+    int n = 0;
+    if (extra_fields && extra_fields[0] != '\0') {
+        n = snprintf(
+            body,
+            sizeof(body),
+            "@K1A,{\"id\":%lu,\"act\":\"%s\",%s}",
+            static_cast<unsigned long>(id),
+            act,
+            extra_fields
+        );
+    } else {
+        n = snprintf(
+            body,
+            sizeof(body),
+            "@K1A,{\"id\":%lu,\"act\":\"%s\"}",
+            static_cast<unsigned long>(id),
+            act
+        );
+    }
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) {
         return 0;
     }

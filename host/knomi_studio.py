@@ -208,7 +208,7 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
     if "rotation" in raw:
         out["rotation"] = int(raw["rotation"]) % 4
     if "default_page" in raw:
-        out["default_page"] = max(0, min(2, int(raw["default_page"])))
+        out["default_page"] = max(0, min(5, int(raw["default_page"])))
     if "sleep_min" in raw:
         out["sleep_min"] = max(0, min(120, int(raw["sleep_min"])))
     for bool_key in ("use_gifs", "gif_temps", "print_gif"):
@@ -789,10 +789,13 @@ HTML_PAGE = r"""<!doctype html>
           </div>
         </div>
         <div class="slot-meta" style="text-align:center;">Live browser preview of your edits before applying. Click round display to cycle pages.</div>
-        <div class="row" style="justify-content:center;">
-          <button id="tabP0" class="active-tab" onclick="setSimPage(0)">Auto</button>
-          <button id="tabP1" onclick="setSimPage(1)">Temps</button>
-          <button id="tabP2" onclick="setSimPage(2)">Pro</button>
+        <div class="row" style="justify-content:center; gap:5px;">
+          <button id="tabP0" class="xs active-tab" onclick="setSimPage(0)">Home</button>
+          <button id="tabP1" class="xs" onclick="setSimPage(1)">Temps</button>
+          <button id="tabP2" class="xs" onclick="setSimPage(2)">Extrude</button>
+          <button id="tabP3" class="xs" onclick="setSimPage(3)">Move</button>
+          <button id="tabP4" class="xs" onclick="setSimPage(4)">Settings</button>
+          <button id="tabP5" class="xs" onclick="setSimPage(5)">Pro</button>
         </div>
         <div class="field" style="width:100%; margin:4px 0;">
           <label>Simulate State</label>
@@ -845,9 +848,12 @@ HTML_PAGE = r"""<!doctype html>
         <div class="field">
           <label>Default Boot Page</label>
           <select id="selPage" onchange="setSimPage(Number(this.value)); onDraftEdit()">
-            <option value="0">Page 0 — Auto (GIFs / Eyes / Print)</option>
-            <option value="1">Page 1 — Temp Cards</option>
-            <option value="2">Page 2 — Pro Telemetry</option>
+            <option value="0">Page 0 — Home (GIFs / Eyes / Print)</option>
+            <option value="1">Page 1 — Temps (Interactive Orbs)</option>
+            <option value="2">Page 2 — Extrude</option>
+            <option value="3">Page 3 — Move &amp; Level</option>
+            <option value="4">Page 4 — Settings &amp; Info</option>
+            <option value="5">Page 5 — Pro Telemetry</option>
           </select>
         </div>
         <div class="field">
@@ -1092,14 +1098,15 @@ function onDraftEdit() {
 }
 
 function setSimPage(p) {
-  simPage = ((p % 3) + 3) % 3;
-  for (let i = 0; i < 3; i++) {
-    document.getElementById('tabP' + i).className = (i === simPage) ? 'active-tab' : '';
+  simPage = ((p % 6) + 6) % 6;
+  for (let i = 0; i < 6; i++) {
+    const el = document.getElementById('tabP' + i);
+    if (el) el.className = 'xs' + ((i === simPage) ? ' active-tab' : '');
   }
   drawSimulator();
 }
 
-function cycleSimPage() { setSimPage((simPage + 1) % 3); }
+function cycleSimPage() { setSimPage((simPage + 1) % 6); }
 
 function onSimStateChange() {
   if (localGifUrl) {
@@ -1219,13 +1226,13 @@ function drawSimulator() {
       const dk  = noz ? accDk : bedDk;
       const ratio = noz ? 168 / 220 : 48 / 80;
       drawArc(100, 14, -90, 270, ratio, dk, col);
-      drawText(noz ? '168°' : '48°', 120, 60, 32, valCol, 700);
-      drawText(noz ? 'HEATING NOZZLE' : 'HEATING BED', 120, 96, 11, muted, 600);
-      drawRoundRect(53, 116, 134, 24, 12, dk);
+      drawText(noz ? 'HEATING NOZZLE' : 'HEATING BED', 120, 44, 11, muted, 600);
+      drawText(noz ? '168°' : '48°', 120, 96, 46, valCol, 700);
+      drawRoundRect(53, 132, 134, 20, 10, dk);
       const grad = ctx.createLinearGradient(53, 0, 187, 0);
       grad.addColorStop(0, col); grad.addColorStop(1, valCol);
-      drawRoundRect(53, 116, Math.round(134 * ratio), 24, 12, grad);
-      drawText(noz ? '/ 220°' : '/ 80°', 120, 184, 22, txtCol, 600);
+      drawRoundRect(53, 132, Math.round(134 * ratio), 20, 10, grad);
+      drawText(noz ? '/ 220°' : '/ 80°', 120, 184, 20, txtCol, 600);
     } else {
       const pulse = 0.65 + 0.35 * Math.sin(now * 0.0024);
       const isErr = (st === 'error'), isDone = (st === 'complete'), isPaused = (st === 'paused');
@@ -1245,22 +1252,84 @@ function drawSimulator() {
       drawText(cfg.use_gifs && installedGifs.standby ? 'GIF active on device' : 'N 32°  B 29°  C 24°', 120, 180, 12, muted, 500, isStale ? 0.5 : 1);
     }
   } else if (simPage === 1) {
-    drawArc(104, 6, -90, 270, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
-    drawText(isStale ? 'STALE 3s' : st.toUpperCase().replace('_',' '), 120, 38, 13, isStale ? warnCol : valCol, 700);
-    drawRoundRect(38, 66, 78, 104, 22, cardBg, accCol, 2);
-    drawText('NOZZLE', 77, 82, 11, accCol, 700);
-    drawText('220°', 77, 108, 22, valCol, 700, isStale ? 0.5 : 1);
-    drawRoundRect(49, 128, 56, 8, 4, divider);
-    drawRoundRect(49, 128, 50, 8, 4, accCol);
-    drawText('/ 220°', 77, 154, 13, txtCol, 600);
-    drawRoundRect(124, 66, 78, 104, 22, cardBg, bedCol, 2);
-    drawText('BED', 163, 82, 11, bedCol, 700);
-    drawText('60°', 163, 108, 22, valCol, 700, isStale ? 0.5 : 1);
-    drawRoundRect(135, 128, 56, 8, 4, divider);
-    drawRoundRect(135, 128, 52, 8, 4, bedCol);
-    drawText('/ 60°', 163, 154, 13, txtCol, 600);
-    drawText('CHM 42°   62%', 120, 198, 13, muted, 600);
+    // Interactive BTT-style Temp Orbs
+    drawArc(105, 4, -90, 270, 1.0, accDk, accDk);
+    drawText('TEMP', 120, 44, 13, valCol, 700);
+    const drawOrb = (cx, cy, r, fill, stroke, lw) => {
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+    };
+    drawOrb(76, 112, 38, cardBg, accCol, 4);
+    drawText('220°', 76, 104, 22, txtCol, 700);
+    drawText('/220°', 76, 128, 11, accCol, 700);
+    drawOrb(164, 112, 38, cardBg, bedCol, 4);
+    drawText('60°', 164, 104, 22, txtCol, 700);
+    drawText('/60°', 164, 128, 11, bedCol, 700);
+    drawRoundRect(42, 158, 76, 28, 14, cardBg, valCol, 2);
+    drawText('CHM 42°', 80, 172, 11, txtCol, 600);
+    drawRoundRect(124, 158, 72, 28, 14, cardBg, okCol, 2);
+    drawText('COOL', 160, 172, 11, txtCol, 600);
+  } else if (simPage === 2) {
+    // Interactive Extrude
+    drawArc(105, 4, -90, 270, 1.0, accDk, accDk);
+    drawText('EXTRUDE', 120, 44, 13, valCol, 700);
+    drawText('NOZ 220° READY', 120, 62, 11, okCol, 600);
+    [-50, 0, 50].forEach((dx, idx) => {
+      const act = idx === 1;
+      drawRoundRect(120 + dx - 23, 74, 46, 24, 12, act ? accCol : cardBg, act ? accCol : muted, 2);
+      drawText(['10mm','25mm','50mm'][idx], 120 + dx, 86, 10, act ? '#FFFFFF' : txtCol, 600);
+    });
+    const drawOrb = (cx, cy, r, fill) => {
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = fill; ctx.fill();
+    };
+    drawOrb(76, 128, 32, bedCol);
+    drawText('▲', 76, 118, 16, '#FFFFFF', 700);
+    drawText('RET', 76, 141, 11, '#FFFFFF', 700);
+    drawOrb(164, 128, 32, accCol);
+    drawText('▼', 164, 118, 16, '#FFFFFF', 700);
+    drawText('EXT', 164, 141, 11, '#FFFFFF', 700);
+    drawRoundRect(55, 164, 60, 24, 12, cardBg, warnCol, 2);
+    drawText('UNLOAD', 85, 176, 10, txtCol, 600);
+    drawRoundRect(125, 164, 60, 24, 12, cardBg, okCol, 2);
+    drawText('LOAD', 155, 176, 10, txtCol, 600);
+  } else if (simPage === 3) {
+    // Interactive Move & Level
+    drawArc(105, 4, -90, 270, 1.0, accDk, accDk);
+    drawText('MOVE', 120, 44, 13, valCol, 700);
+    const drawOrb = (cx, cy, r, fill, stroke, icon, label, fg, icoCol) => {
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = fill; ctx.fill();
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 3; ctx.stroke(); }
+      drawText(icon, cx, cy - 8, 16, icoCol, 700);
+      drawText(label, cx, cy + 13, 11, fg, 700);
+    };
+    drawOrb(78, 94, 31, accCol, null, '⌂', 'HOME', '#FFFFFF', '#FFFFFF');
+    drawOrb(162, 94, 31, bedCol, null, '↻', 'Z-TILT', '#FFFFFF', '#FFFFFF');
+    drawOrb(78, 154, 31, cardBg, valCol, '▤', 'MESH', txtCol, valCol);
+    drawOrb(162, 154, 31, cardBg, muted, '⏻', 'M84', txtCol, muted);
+  } else if (simPage === 4) {
+    // Interactive Settings
+    drawArc(105, 4, -90, 270, 1.0, accDk, accDk);
+    drawText('SETTINGS', 120, 44, 13, valCol, 700);
+    drawRoundRect(45, 65, 38, 30, 15, cardBg, muted, 2);
+    drawText('−', 64, 80, 16, txtCol, 700);
+    drawText(`BL ${cfg.brightness}/16`, 120, 80, 13, txtCol, 700);
+    drawRoundRect(157, 65, 38, 30, 15, cardBg, accCol, 2);
+    drawText('+', 176, 80, 16, txtCol, 700);
+    drawRoundRect(42, 101, 74, 34, 17, cardBg, bedCol, 2);
+    drawText(`ROT ${cfg.rotation*90}°`, 79, 118, 11, txtCol, 600);
+    drawRoundRect(124, 101, 74, 34, 17, cardBg, valCol, 2);
+    drawText(cfg.use_gifs ? 'GIF ON' : 'GIF OFF', 161, 118, 11, txtCol, 600);
+    drawRoundRect(42, 141, 74, 30, 15, cardBg, muted, 2);
+    drawText(cfg.sleep_min ? `SLP ${cfg.sleep_min}m` : 'SLP OFF', 79, 156, 11, txtCol, 600);
+    drawRoundRect(124, 141, 74, 30, 15, cardBg, bedCol, 2);
+    drawText('INFO', 161, 156, 11, txtCol, 600);
+    drawRoundRect(83, 178, 74, 24, 12, cardBg, warnCol, 2);
+    drawText('REBOOT', 120, 190, 10, txtCol, 600);
   } else {
+    // Page 5: Pro Telemetry
     drawArc(104, 7, 135, 405, st === 'printing' ? 0.62 : 0.0, accDk, isStale ? warnCol : accCol);
     drawRoundRect(67, 28, 106, 22, 11, isStale ? '#3B2306' : accDk);
     drawText(isStale ? 'STALE 3s' : 'PRINTING', 120, 39, 11, isStale ? warnCol : valCol, 700);
@@ -1279,9 +1348,9 @@ function drawSimulator() {
     drawText(isStale ? 'NO SIGNAL' : '62.0%   4.8m', 120, 198, 13, isStale ? warnCol : valCol, 700);
   }
 
-  [-12, 0, 12].forEach((dx, i) => {
-    const w = (i === simPage) ? 10 : 5;
-    drawRoundRect(120 + dx - w/2, 217, w, 5, 3, (i === simPage) ? accCol : divider);
+  [-25, -15, -5, 5, 15, 25].forEach((dx, i) => {
+    const w = (i === simPage) ? 8 : 4;
+    drawRoundRect(120 + dx - w/2, 220, w, 4, 2, (i === simPage) ? accCol : divider);
   });
 }
 

@@ -221,20 +221,29 @@ void loop() {
         }
     } else if (act != TouchAction::None) {
         g_last_activity_ms = now;
-        if (ui_is_menu_open()) {
+        const bool is_printing_or_paused =
+            (strcmp(g_state.print_state, "printing") == 0) || (strcmp(g_state.print_state, "paused") == 0);
+        if (ui_has_overlay()) {
             if (act == TouchAction::SwipeDown) {
-                ui_menu_back();
+                ui_close_overlay();
                 force_ui = true;
             }
         } else {
-            if (act == TouchAction::SwipeUp) {
-                ui_open_menu(g_state, g_cfg);
-                force_ui = true;
-            } else if (act == TouchAction::SwipeLeft || act == TouchAction::Tap) {
+            if (act == TouchAction::SwipeLeft) {
                 ui_next_page(1);
                 force_ui = true;
             } else if (act == TouchAction::SwipeRight) {
                 ui_next_page(-1);
+                force_ui = true;
+            } else if (act == TouchAction::SwipeUp) {
+                if (is_printing_or_paused) {
+                    ui_open_print_overlay(g_state, g_cfg);
+                } else if (ui_get_page() == 0) {
+                    ui_set_page(1);
+                }
+                force_ui = true;
+            } else if (act == TouchAction::Tap && ui_get_page() == 0 && is_printing_or_paused) {
+                ui_open_print_overlay(g_state, g_cfg);
                 force_ui = true;
             }
         }

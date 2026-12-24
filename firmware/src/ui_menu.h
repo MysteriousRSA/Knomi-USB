@@ -16,11 +16,15 @@ void ui_menu_set_action_callback(UiActionCallback cb);
 void ui_menu_set_config_callback(UiConfigChangedCallback cb);
 void ui_menu_apply_config(const DeviceConfig &cfg);
 
-bool ui_menu_is_open();
-void ui_menu_open_hub(const TelemetryState &state, const DeviceConfig &cfg);
-void ui_menu_close();
-bool ui_menu_handle_back();  // Submenu -> parent -> Hub -> Close. Returns true if menu state changed.
+// Carousel pages: 1=Temps, 2=Extrude, 3=Move/Level, 4=Settings (0 & 5 owned by ui.cpp)
+void ui_menu_show_page(uint8_t page, const TelemetryState &state, const DeviceConfig &cfg);
 
-void ui_menu_update(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale);
+// Modal overlays (Print Controls, Temp Dial, Cancel/Reboot Confirm, Device Info)
+bool ui_menu_has_overlay();
+void ui_menu_open_print_overlay(const TelemetryState &state, const DeviceConfig &cfg);
+bool ui_menu_close_overlay();  // Closes active modal / returns to parent modal.
+void ui_menu_force_close_overlay();
+
+void ui_menu_update(uint8_t active_page, const TelemetryState &state, const DeviceConfig &cfg, bool is_stale);
 
 #endif  // UI_MENU_H

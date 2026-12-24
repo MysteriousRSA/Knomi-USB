@@ -105,7 +105,7 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
     if (obj.containsKey("default_page")) {
         int v = obj["default_page"].as<int>();
         if (v < 0) v = 0;
-        if (v > 2) v = 2;
+        if (v > 5) v = 5;
         cfg.default_page = static_cast<uint8_t>(v);
     }
     if (obj.containsKey("use_gifs"))  cfg.use_gifs  = obj["use_gifs"].as<bool>();

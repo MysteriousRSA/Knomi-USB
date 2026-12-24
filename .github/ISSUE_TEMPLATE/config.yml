@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GIF & Config Studio Guide
+    url: https://github.com/MysteriousRSA/Knomi-USB/blob/main/docs/config-and-gifs.md
+    about: How to upload GIFs, build custom GIF packs, use Stealth Studio, and configure _KNOMI_STATUS.
+  - name: Modifying & Hacking Guide
+    url: https://github.com/MysteriousRSA/Knomi-USB/blob/main/docs/modifying-and-hacking.md
+    about: Architecture map, editing firmware UI/assets, adding Klipper actions, and troubleshooting.

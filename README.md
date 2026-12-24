@@ -1,161 +1,139 @@
 # Knomi-USB
 
-Wired USB-C telemetry display, touchscreen controller, and browser Config Studio for the **BigTreeTech KNOMI V2** (`ESP32-S3R8` + `CH340K` + `GC9A01` 240×240 IPS + `AW9364` + `CST816S`) running directly against **Klipper / Kalico** over its local Unix domain socket — **zero Wi-Fi** and **zero Moonraker required**.
+![Version](https://img.shields.io/badge/version-v0.9.8-c02f30)
+![Hardware](https://img.shields.io/badge/hardware-BTT%20KNOMI%20V2-1f2937)
+![Klipper](https://img.shields.io/badge/klipper%20%2F%20kalico-zero%20moonraker-2563eb)
+![License](https://img.shields.io/badge/license-MIT-22c55e)
 
-> **Disclaimer:** This is an independent, unofficial community open-source project. It is not affiliated with, endorsed by, or supported by BigTreeTech / BIQU. All included artwork and default animations are original MIT-licensed assets.
+Wired USB-C telemetry display, touchscreen controller, and browser **Stealth Studio** Web UI for the **BigTreeTech KNOMI V2** (`ESP32-S3R8` + `CH340K` + `GC9A01` 240×240 IPS + `AW9364` + `CST816S`) running directly against **Klipper / Kalico** over its local Unix domain socket — **zero Wi-Fi** and **zero Moonraker required**.
+
+> **Disclaimer:** Knomi-USB is an independent, unofficial community open-source project. It is not affiliated with, endorsed by, or supported by BigTreeTech / BIQU. All included default artwork and animations are original MIT-licensed assets.
 
 ---
 
 ## Highlights
 
 - **Zero Wi-Fi / Zero Moonraker:** Connects directly to Klipper/Kalico's Unix domain socket (`/tmp/klippy_uds` or `~/printer_data/comms/klippy.sock`) and streams CRC-16 framed telemetry over USB-C (`CH340K` @ 115200 baud).
-- **Rescues Damaged-Antenna Boards:** Works on any KNOMI V2 even if the `ANT2` MHF Wi-Fi antenna connector is broken.
-- **Print-Safe USB Handling:** Opens the serial port with `DTR=False`, `RTS=False`, and `-hupcl` so restarting the host daemon or unplugging the display never resets the board or interrupts a print.
-- **Embedded Config Studio Web UI (`:6969`):** Hosted directly inside the Linux bridge (zero serial port contention):
-  - Live interactive 240×240 browser display simulator
-  - Theme colors, brightness, rotation (`0°/90°/180°/270°`), and configurable PLA/PETG/ABS preheat presets persisted to `/config.json`
-  - Animated GIF uploader (`6.875 MB` LittleFS + `8 MB` OPI PSRAM) with automatic `GIF89a` + Global Color Table + `<=240×240` optimization via Pillow (`python3-pil`)
-  - Save & share themes via copyable `KNOMI1:` codes, URLs, or JSON
-  - Remote Soft Reboot, Hardware RTS Reset, Factory Reset, and Restore Default GIFs
-- **Chamber & Capability Auto-Detection:** Automatically discovers `heater_generic chamber` / chamber sensors, `quad_gantry_level`, `z_tilt` / `z_tilt_ng`, `bed_mesh`, and `LOAD_FILAMENT` / `UNLOAD_FILAMENT` macros from Klipper.
-- **Reliable 24/7 Operation:** 10 s hardware watchdog, `>1.5 s` explicit `STALE` indicator with automatic recovery, live on-screen `UPDATING GIF %` progress, and adaptive `1.25 Hz` idle / `4 Hz` active link pacing.
+- **Rescues Damaged-Antenna Boards:** Works reliably even if the `ANT2` MHF Wi-Fi antenna connector is broken.
+- **AB-1 Stealth Ring Touch UI (6 Pages):** Responsive `400 kHz` I2C / `100 Hz` `CST816S` touch (`20 px` instant in-flight swipes) with bezel-safe `R <= 90 px` touch targets:
+  - **Home:** Animated Stealth Visor eyes (or custom GIF), Heating gauge, and 360° Printing gauge
+  - **Temps:** 270° circular dial (`NOZ | BED | CHM`) + configurable PLA/PETG/ABS presets
+  - **Extrude:** Dual-arc retract/extrude with cold-extrusion interlock + Load/Unload macros
+  - **Move & Level:** Curved radial sectors (`Z-TILT`/`QGL`, `MESH`, `OFF`, center `HOME`)
+  - **Settings:** Brightness, Rotation, GIF toggle, **Idle Sleep / Dim** (long-press to toggle mode), Device Info & Reboot
+  - **Pro Telemetry:** Compact split readout with temps, speed, extrusion rate, chamber & fan `%`
+- **Idle Dimming or Sleep:** Choose either full backlight-off **Sleep** or low-brightness **Dim** (`1–15 / 16`) after an idle timeout. Never dims or sleeps while printing/heating.
+- **Stealth Studio Web UI (`:6969`):** Hosted inside the Linux bridge (zero serial port contention):
+  - Sticky interactive 240×240 **Live Display Twin** matching the on-screen UI
+  - **Appearance:** Theme colors (**Primary**, **Secondary**, **Values**, **Background**) with adaptive light/dark contrast + save/share presets (`KNOMI1:` codes, URLs, `.json`)
+  - **Display:** Backlight, Stale level, Idle Timeout + **Dim vs. Sleep**, Rotation, GIF toggles, and PLA/PETG/ABS presets
+  - **GIFs:** `6.875 MB` LittleFS + `8 MB` OPI PSRAM manager with auto-optimizing `.gif` / `.c` uploads, **Restore Defaults**, and selectable **GIF Packs** (lightweight **Stealth Visor** default + optional **Boykisser Dark** pack)
+  - **System:** Klipper bridge status, Touch Printer Control toggle, browser **`.bin` Firmware Updater**, Reboot / Hard Reset (RTS) / Factory Reset, and `_KNOMI_STATUS` macro helper
+- **Print-Safe & Reliable 24/7:** Non-resetting serial open (`DTR=False`, `RTS=False`, `-hupcl`), `10 s` hardware watchdog, in-RAM GIF slot cache, `>1.5 s` explicit `STALE` indicator with instant recovery, and adaptive `1.25 Hz` idle / `4 Hz` active link pacing.
 
 ---
 
-## Quick Start (Linux Klipper Host)
+## Quick Start
 
-### 1. Back Up & Flash Your KNOMI V2 Firmware
+### 1. Back Up & Flash Firmware (First Time)
 
 > **Always back up your original 16 MB stock flash first** so you can restore stock firmware anytime.
 
-Plug your KNOMI V2 into your PC (or Linux host) via USB-C and build/flash with [PlatformIO](https://platformio.org/) (or `esptool`):
+Plug your KNOMI V2 into your PC or Linux host via USB-C and run:
 
 ```bash
-# 1. Optional (strongly recommended): back up full 16 MB stock flash
-esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 460800 read-flash 0x0 0x1000000 knomi2_stock_full_16MB.bin
+# 1. Strongly recommended: back up full 16 MB stock flash
+esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 460800 \
+  read-flash 0x0 0x1000000 knomi2_stock_full_16MB.bin
 
-# 2. Build firmware
+# 2. Build & flash Knomi-USB firmware (DIO, 16 MB)
 pio run -d firmware
-
-# 3. Flash Knomi-USB firmware (DIO, 16 MB)
 pio run -d firmware -t upload
 ```
 
-> When updating an already-flashed Knomi-USB display via `esptool`, flashing only the app partition at `0x10000` preserves your installed `/gifs/` and `/config.json`:
+> **Updating an existing Knomi-USB display:** Upload `firmware/.pio/build/knomiv2_usb/firmware.bin` right inside Stealth Studio (**System → Firmware Update (.bin)**) — or flash only `0x10000` with `esptool` to keep your installed `/gifs/` and `/config.json`:
 > ```bash
-> esptool --chip esp32s3 --port /dev/ttyUSB0 --baud 460800 \
+> esptool --chip esp32s3 --port /dev/ttyUSB1 --baud 460800 \
 >   write-flash --flash-mode dio --flash-size 16MB \
 >   0x10000 firmware/.pio/build/knomiv2_usb/firmware.bin
 > ```
 
-### 2. Install the Host Bridge & Config Studio (One Command)
+### 2. Install Host Bridge & Stealth Studio (One Command)
 
-SSH into your Klipper Linux host (Raspberry Pi, Armbian, MainsailOS, FluiddPi, Debian/Ubuntu) with the KNOMI V2 plugged in via USB-C:
+On your Klipper/Kalico Linux host (Raspberry Pi OS, Armbian, MainsailOS, FluiddPi, Debian/Ubuntu) with the KNOMI V2 plugged in via USB-C:
 
 ```bash
+# From a cloned repo (recommended)
 git clone https://github.com/MysteriousRSA/Knomi-USB.git
 cd Knomi-USB
 bash scripts/install.sh
-```
 
-Or install directly without cloning first:
-
-```bash
+# Or directly via curl
 curl -fsSL https://raw.githubusercontent.com/MysteriousRSA/Knomi-USB/main/scripts/install.sh | bash
 ```
 
-#### Useful Installer Flags
+Re-run `bash scripts/install.sh` anytime to update host files & GIF packs and restart `knomi-usb.service`.
+
+#### Installer Options
 
 | Flag | Default | Description |
 |---|---|---|
-| `--port <num>` | `6969` | Port for the embedded Config Studio Web UI |
 | `--dir <path>` | `~/knomi-usb` | Host installation directory |
-| `--vid-pid <id>` | `1a86:7522` | KNOMI V2 USB `CH340K` VID:PID (avoids touching other `1a86:7523` CH340 devices) |
-| `--read-only` | *(control enabled)* | Run in monitor-only mode (disables touchscreen Klipper G-code control) |
-| `--uninstall` | — | Stop, disable, and remove `knomi-usb.service` |
+| `--port <num>` | `6969` | Port for embedded Stealth Studio Web UI |
+| `--host <addr>` | `0.0.0.0` | Web UI bind address |
+| `--vid-pid <id>` | `1a86:7522` | KNOMI V2 USB `CH340K` VID:PID (avoids touching other `1a86:7523` devices) |
+| `--socket <path>` | *(auto-detect)* | Explicit Klipper Unix socket path |
+| `--hz <num>` | `4` | Active telemetry update rate (Hz) |
+| `--read-only` | *(control enabled)* | Monitor-only mode (disables touchscreen Klipper G-code control) |
+| `--skip-apt` | — | Skip optional `python3-pil` install |
+| `--uninstall` | — | Stop, disable, and remove `knomi-usb.service` (add `--purge` to delete `--dir`) |
 
-### 3. Open Config Studio
-
-Once the installer finishes, open your browser to:
+### 3. Open Stealth Studio
 
 ```text
 http://<your-printer-hostname>.local:6969
 ```
 
-From Config Studio you can customize colors/rotation/brightness, configure PLA/PETG/ABS preheat presets, upload custom `.gif` or LVGL `.c` animations (auto-converted for LVGL), restore the built-in default GIF pack, save/share theme presets, toggle touchscreen printer control, and reboot/reset the display.
-
 ---
 
-## Optional: `_KNOMI_STATUS` Klipper Macros
+## Documentation & Guides
 
-To show dedicated animations during homing, bed meshing, or gantry leveling, add a `_KNOMI_STATUS` macro block to your `printer.cfg` (the bridge subscribes to `gcode_macro _KNOMI_STATUS` automatically when present):
-
-```ini
-[gcode_macro _KNOMI_STATUS]
-variable_homing: False
-variable_probing: False
-variable_qgling: False
-variable_heating_nozzle: False
-variable_heating_bed: False
-gcode:
-```
-
-Set the corresponding variable to `True` before your `G28` / `BED_MESH_CALIBRATE` / `QUAD_GANTRY_LEVEL` / `Z_TILT_ADJUST` routines and back to `False` afterward.
-
----
-
-## Architecture
-
-```text
-Klipper / Kalico (klippy.sock)
-        │  0x03-framed JSON (objects/subscribe + allowlisted gcode/script)
-        ▼
-Linux Host Bridge + Embedded Config Studio (host/knomi_usb_bridge.py)
-        │  USB-C serial (CH340K, 115200 baud, DTR/RTS low, -hupcl)
-        │  CRC-16/CCITT-FALSE framed @K1 / @K1C / @K1G / @K1A packets
-        ▼
-KNOMI V2 Custom Firmware (firmware/)
-        └─ ESP32-S3R8 + 8 MB OPI PSRAM + 6.875 MB LittleFS
-           GC9A01 240×240 IPS + AW9364 Backlight + CST816S Capacitive Touch
-```
-
-## Repository Layout
-
-- [`scripts/install.sh`](scripts/install.sh) — One-command Linux `systemd` installer & uninstaller
-- [`firmware/`](firmware/README.md) — PlatformIO / Arduino / LVGL 8.3.11 firmware for ESP32-S3R8 (`v0.9.0`)
-- [`host/`](host/README.md) — Pure-stdlib Linux Klipper UDS bridge, embedded Config Studio (`:6969`), USB-C CLI, default GIF pack, unit tests, and `systemd` / SysV service files
-- [`docs/parity-roadmap.md`](docs/parity-roadmap.md) — Five-phase roadmap (`v0.5.0` → `v1.0.0`) toward full KNOMI V2 touch-control feature parity
-- [`docs/protocol.md`](docs/protocol.md) — Framed `@K1` telemetry, `@K1C` config, `@K1G` GIF upload, and `@K1A` action USB-C protocol specification
-- [`docs/config-and-gifs.md`](docs/config-and-gifs.md) — GIF slot guide, CLI reference, and Config Studio documentation
-- [`docs/feasibility-and-plan.md`](docs/feasibility-and-plan.md) — Hardware pinout audit, stock recovery offsets/hashes, and architecture design notes
+| Guide | What's Inside |
+|---|---|
+| [`docs/config-and-gifs.md`](docs/config-and-gifs.md) | Stealth Studio walkthrough, Idle Dim vs. Sleep, adding custom GIFs, creating GIF packs, `_KNOMI_STATUS` macro examples, CLI reference |
+| [`docs/modifying-and-hacking.md`](docs/modifying-and-hacking.md) | Repo map, modifying firmware UI/icons/touch, adding `@K1A` Klipper actions, editing Studio Web UI, flashing & troubleshooting |
+| [`docs/protocol.md`](docs/protocol.md) | CRC-16/CCITT-FALSE framed `@K1`, `@K1C`, `@K1G`, `@K1A`, and `@K1R` serial wire protocol spec |
+| [`docs/parity-roadmap.md`](docs/parity-roadmap.md) | Five-phase roadmap toward full stock KNOMI V2 feature parity |
+| [`docs/feasibility-and-plan.md`](docs/feasibility-and-plan.md) | Hardware pinout audit, stock flash recovery offsets/hashes, and architecture notes |
+| [`firmware/README.md`](firmware/README.md) | Firmware hardware summary, build & flash commands |
+| [`host/README.md`](host/README.md) | Host bridge daemon, service templates, and unit tests |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, verification checklist, hardware safety rules, and submitting GIF packs or PRs |
 
 ---
 
 ## Roadmap
 
-We are actively building full stock KNOMI V2 touch-control parity across 5 phases (see [`docs/parity-roadmap.md`](docs/parity-roadmap.md)):
+See [`docs/parity-roadmap.md`](docs/parity-roadmap.md) for the full breakdown (`v1.0.0` held until maintainer approval):
 
-- **Phase 1 (`v0.5.0` — Done):** Native rotation-aware LVGL touch driver + 4-way swipes, `@K1A`/`@K1AR` bidirectional action protocol, allowlisted Klipper G-code bridge (enabled by default, toggleable in Config Studio), chamber temperature readout, configurable PLA/PETG/ABS presets, and Linux installer script.
-- **Phase 2 (`v0.6.0` — Done):** On-screen Touch Control Hub (Temperature presets & steppers, Home/QGL/Z-Tilt/Bed Mesh, Extrude/Retract with cold-extrusion interlock).
-- **Phase 3 (`v0.7.0` — Done in `v0.9.0`):** Active Print controls (Pause/Resume/confirmed Cancel) + Filename, ETA, Layer count, and Fan `%` telemetry + `_KNOMI_STATUS` macro helper.
-- **Phase 4 (`v0.8.0` — Done in `v0.9.0`):** On-device Settings & Device Info pages + Idle Screen Sleep with wake-on-touch.
-- **Phase 5 (`v0.9.0` — Current):** Browser `.bin` firmware updater in Config Studio, adaptive light/dark contrast palette, BTT-inspired circular `56×56` medallion buttons, and bezel-safe `R <= 90 px` touch geometry (`v1.0.0` held until approved).
+- **Phase 1 (`v0.5.0` — Done):** Rotation-aware touch driver, `@K1A` bidirectional actions, allowlisted Klipper bridge, chamber auto-detection, configurable presets, installer script.
+- **Phase 2 (`v0.6.0` — Done):** On-screen Touch Control Hub (Temps, Home/QGL/Z-Tilt/Mesh, Extrude/Retract with cold-extrusion interlock).
+- **Phase 3 (`v0.7.0` — Done):** Active Print controls (Pause/Resume/confirmed Cancel), rich print telemetry (filename, ETA, layers, fan `%`), `_KNOMI_STATUS` helper.
+- **Phase 4 (`v0.8.0` — Done):** On-device Settings & Info overlays, Idle Sleep & **Idle Dim** (`v0.9.8`), wake-on-touch/swipe.
+- **Phase 5 (`v0.9.x` — Current):** AB-1 Stealth Ring UI with 8 eye expressions, optional GIF packs, 400 kHz / 100 Hz touch tuning, RAM GIF cache, dirty-key rendering, browser `.bin` updater, and reworked Stealth Studio Web UI.
 
 ---
 
 ## Credits & Acknowledgments
 
-This project builds on the work of several outstanding open-source hardware and software communities:
-
-- **[BigTreeTech / BIQU (`bigtreetech/KNOMI`)](https://github.com/bigtreetech/KNOMI)** — Hardware design of the KNOMI V2 (`ESP32-S3R8` + `GC9A01` + `AW9364` + `CST816S`), public pinout/schematic documentation, and inspiration for the circular toolhead display experience. *(Note: Knomi-USB is an independent community firmware and is not officially affiliated with or endorsed by BigTreeTech.)*
-- **[Klipper](https://github.com/Klipper3d/klipper)** & **[Kalico](https://github.com/KalicoCrew/kalico)** — The 3D printer firmware and clean local Unix domain socket JSON-RPC API that make zero-Moonraker wired telemetry possible.
+- **[BigTreeTech / BIQU (`bigtreetech/KNOMI`)](https://github.com/bigtreetech/KNOMI)** — Hardware design of the KNOMI V2 (`ESP32-S3R8` + `GC9A01` + `AW9364` + `CST816S`), public pinout/schematic documentation, and inspiration for the circular toolhead display experience. *(Knomi-USB is independent and not affiliated with or endorsed by BigTreeTech.)*
+- **[Klipper](https://github.com/Klipper3d/klipper)** & **[Kalico](https://github.com/KalicoCrew/kalico)** — 3D printer firmware and local Unix domain socket JSON-RPC API enabling zero-Moonraker telemetry.
 - **[CrealityOfficial / `K1_Series_Klipper`](https://github.com/CrealityOfficial/K1_Series_Klipper)** — Reference for Buildroot / K1 Max Klipper socket compatibility.
 - **[LVGL (v8.3.11)](https://github.com/lvgl/lvgl)** — Embedded graphics library and built-in `gifdec` animated GIF decoder.
 - **[TFT_eSPI](https://github.com/Bodmer/TFT_eSPI)** by Bodmer — High-speed SPI display driver for the `GC9A01` 240×240 round IPS panel.
 - **[ArduinoJson](https://github.com/bblanchon/ArduinoJson)** by Benoît Blanchon — Lightweight JSON parser for framed serial commands and `/config.json`.
 - **[PlatformIO](https://platformio.org/)** & **[Espressif `arduino-esp32` / `esptool`](https://github.com/espressif/esptool)** — Build, toolchain, and flashing ecosystem for ESP32-S3.
-- **[Pillow (PIL Fork)](https://python-pillow.org/)** — Optional host-side image processing used for automatic GIF resizing and `GIF89a` Global Color Table optimization.
+- **[Pillow (PIL Fork)](https://python-pillow.org/)** — Optional image processing for automatic GIF optimization and asset generation.
 
 ## License
 
-MIT License — see repository files for details.
+Released under the [MIT License](LICENSE).

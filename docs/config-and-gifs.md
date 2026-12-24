@@ -1,20 +1,46 @@
-# Animated GIF Themes & USB-C Config Studio
+# Animated GIFs, Packs & Stealth Studio Guide
 
-Knomi-USB (`v0.9.0`) provides a custom animated GIF theme system, adaptive light/dark UI contrast, configurable preheat presets, browser `.bin` firmware updates, and persistent display configuration **entirely over USB-C** — no Wi-Fi, no Moonraker, and no firmware recompiling required.
+Knomi-USB (`v0.9.8`) includes a USB-C animated GIF engine, adaptive light/dark UI contrast, configurable **Idle Dim vs. Sleep**, browser `.bin` firmware updates, and persistent settings — with **zero Wi-Fi** and **zero Moonraker**.
 
 ## Storage & Memory Architecture
 
-- **Flash Storage:** Uses the 6.875 MB `spiffs` partition (`0x910000`, size `0x6E0000`) from `spiffs_16MB.csv` formatted as **LittleFS**:
-  - `/config.json` — persistent theme colors, brightness, rotation, default page, and GIF toggles
-  - `/gifs/<slot>.gif` — installed standard `GIF87a` / `GIF89a` animations
-- **Decoding:** The active GIF and LVGL's decode canvas run in the display's **8 MB OPI PSRAM**, keeping internal SRAM usage low (~14%) and double-buffered SPI DMA rendering smooth.
-- **Graceful Fallback:** Any state without an installed `.gif` automatically renders the built-in vector UI (animated eyes, heating gauge, or 360° printing screen).
+- **Flash Storage:** Uses the 6.875 MB `spiffs` partition (`0x910000`, size `0x6E0000`) from [`firmware/spiffs_16MB.csv`](../firmware/spiffs_16MB.csv) formatted as **LittleFS**:
+  - `/config.json` — theme colors, brightness, idle timeout/dim level, rotation, default page, GIF toggles, and PLA/PETG/ABS preheat presets
+  - `/gifs/<slot>.gif` — installed `GIF87a` / `GIF89a` animations
+- **In-RAM Slot Cache:** Firmware caches installed slot paths in RAM (`g_slot_cache`) so rendering never hits LittleFS repeatedly at 30 FPS.
+- **Decoding:** The active GIF and LVGL decode canvas run in the board's **8 MB OPI PSRAM**, keeping internal SRAM usage low (~17.4%).
+- **Graceful Fallback:** Any state slot without an installed `.gif` automatically renders the built-in AB-1 Stealth Ring vector UI.
+
+---
+
+## Using Stealth Studio (Port `6969`)
+
+The Web UI is embedded directly inside `host/knomi_usb_bridge.py` (`--web-host 0.0.0.0 --web-port 6969`), sharing the live serial connection with **zero port contention**.
+
+Open `http://<your-printer>.local:6969` in any browser on your LAN:
+
+- **Left Sticky Stage — Live Display Twin:**
+  - Interactive 240×240 simulator covering all 6 pages (`Home`, `Temps`, `Ext`, `Move`, `Set`, `Pro`) and states including **Idle (Dim / Sleep)** and **Stale**.
+  - **Test on Screen (8s)** temporarily pushes the selected simulation state to the physical KNOMI V2, then returns to live Klipper telemetry.
+  - **Apply & Save to Display** and **Reset** remain docked below the simulator across every tab.
+- **Appearance Tab:**
+  - **Theme Colors:** **Primary** (rings & nozzle), **Secondary** (bed & retract), **Values** (numeric highlights), and **Background** (screen backdrop) with live `#HEX` readouts and adaptive light/dark contrast.
+  - **Presets & Sharing:** Built-in presets (`Stealth Ring`, `Classic Crimson`, `Light Ceramic`, etc.) plus save/export/import via `KNOMI1:` share codes, share URLs (`/?preset=...`), or `.json`.
+- **Display Tab:**
+  - **Backlight & Idle Power:** Live & Stale backlight sliders (`1–16`), **Idle Timeout** (`Off`, `1m`, `5m`, `10m`, `15m`, `30m`, `60m`), **Idle Mode** (`Sleep (Off)` vs. `Dim`), and **Dim Brightness** (`1–15 / 16`).
+    - *Tip:* On the physical KNOMI **Settings** page, **long-press** the `SLP`/`DIM` pill to toggle between Sleep and Dim directly on the touchscreen! In **Dim** mode, swiping both wakes and navigates in one motion.
+  - **Orientation & GIF Playback:** `0° / 90° / 180° / 270°` rotation pills, Default Boot Page, and GIF overlay toggles.
+  - **Touch Preheat Presets:** Configurable PLA, PETG, and ABS Nozzle/Bed targets (°C).
+- **GIFs Tab:**
+  - LittleFS & PSRAM usage meter, **Restore Defaults** button, **GIF Packs** selector (`Preview` + `Install Pack`), and per-slot `Upload` / `Del` grid.
+- **System Tab:**
+  - Live Klipper/Kalico bridge status, auto-detected capability pills (`Z-TILT`, `QGL`, `MESH`, `CHAMBER`, `FILAMENT`, `EXTRUDE OK`), **Touch Printer Control** safety toggle, browser **Firmware Update (`.bin`)**, maintenance actions (`Reboot`, `Hard Reset (RTS)`, `Factory Reset`), and the copyable `_KNOMI_STATUS` macro snippet.
 
 ---
 
 ## Supported GIF State Slots
 
-Filenames are normalized automatically so both standard `240×240 .gif` files and LVGL `.c` GIF hex arrays work directly:
+Filenames are normalized automatically, so both standard `.gif` files and LVGL `.c` GIF hex arrays work directly:
 
 | Slot | Accepted Aliases | Triggered When |
 |---|---|---|
@@ -30,48 +56,108 @@ Filenames are normalized automatically so both standard `240×240 .gif` files an
 | `paused` | `pause.gif` | Print paused |
 | `error` | `err.gif`, `shutdown.gif` | Klipper shutdown / error |
 
-> **`_KNOMI_STATUS` Macro Compatibility:** `host/knomi_usb_bridge.py` automatically subscribes to `gcode_macro _KNOMI_STATUS` whenever present in Klipper's `objects/list` and forwards `homing`, `probing`, `qgling`, `heating_nozzle`, and `heating_bed` over USB.
+---
+
+## How to Add Your Own GIFs
+
+### Option A: Upload Single GIFs in Stealth Studio
+
+1. Open **GIFs** tab at `http://<your-printer>.local:6969`.
+2. Click **Upload** next to any slot (for example `standby`).
+3. Pick a `.gif` file (or an LVGL `.c` array).
+4. If `python3-pil` (Pillow) is installed on the host, Knomi-USB automatically converts and optimizes oversized or Local-Color-Table GIFs to **`<=240×240`, `GIF89a` + Global Color Table** before transferring with CRC-16 verification.
+
+### Design Tips for Crisp Circular GIFs
+
+- **Canvas size:** `240×240 px` square.
+- **Safe circular zone:** Keep important artwork inside radius `R <= 105 px` centered at `(120, 120)` so outer rings and case bezels never clip it.
+- **LVGL compatibility:** Use `GIF89a` with a **Global Color Table** (standard optimization in Pillow, ezgif, or ffmpeg). Avoid pure transparent interlacing artifacts by flattening frames onto your chosen background color (e.g. `#000000` for dark themes).
+- **File size:** Aim for `< 150 KB` per GIF for snappy USB-C uploads and smooth PSRAM playback (max accepted after optimization: `2048 KB`; total LittleFS capacity: `~6.8 MB`).
 
 ---
 
-## Option 1: Browser-Based Config Studio (Hosted on Linux Printer Host, Port `6969`)
+## Built-In & Optional GIF Packs
 
-The Web UI is **embedded directly inside `knomi_usb_bridge.py`** (`--web-host 0.0.0.0 --web-port 6969`), so it runs as a **single service with zero serial port contention** — no stopping telemetry to change colors or install GIFs.
+Knomi-USB ships with two packs under `host/`:
 
-Open in any browser on your LAN:
+| Pack | Directory | Slots | Size | Notes |
+|---|---|---|---|---|
+| **Stealth Visor (Default)** | `host/default_gifs/` | 5 | `108.8 KB` | Original lightweight MIT Stealth Visor expressions matching the AB-1 UI |
+| **Boykisser Dark** *(optional)* | `host/gif_packs/boykisser-dark/` | 10 | `608.3 KB` | Stylized dark-mode neon-ink pack with thematic state rings |
 
-```text
-http://kevin.local:6969
+### Creating a Custom GIF Pack
+
+Any subdirectory under `host/gif_packs/<pack-id>/` containing `.gif` files is discovered automatically by Stealth Studio!
+
+1. Create `host/gif_packs/my-pack/` (lowercase kebab-case).
+2. Place your `240×240` `GIF89a+GCT` files named after canonical slots (`standby.gif`, `homing.gif`, `probing.gif`, `qgling.gif`, `printing.gif`, `printed.gif`, `paused.gif`, `error.gif`, etc.).
+3. Add `host/gif_packs/my-pack/pack.json`:
+   ```json
+   {
+     "name": "My Custom Pack",
+     "description": "High-contrast dark animations for Stealth Ring."
+   }
+   ```
+4. Deploy to your Linux host (either re-run `bash scripts/install.sh` or copy `my-pack/` into `~/knomi-usb/gif_packs/`).
+5. Refresh Stealth Studio → **GIFs** → **GIF Packs**, click **Preview** to inspect it in the simulator, then **Install Pack**.
+
+*(If you run `bash scripts/install.sh` from a repo clone, every pack in `host/gif_packs/` is copied automatically.)*
+
+---
+
+## Configuring `_KNOMI_STATUS` Klipper Macros
+
+Add this optional macro block to your `printer.cfg` so Klipper notifies Knomi-USB when homing, probing, or gantry leveling starts and finishes:
+
+```ini
+[gcode_macro _KNOMI_STATUS]
+variable_homing: False
+variable_probing: False
+variable_qgling: False
+variable_heating_nozzle: False
+variable_heating_bed: False
+gcode:
+
+[gcode_macro BED_MESH_CALIBRATE]
+rename_existing: _BED_MESH_CALIBRATE
+gcode:
+  SET_GCODE_VARIABLE MACRO=_KNOMI_STATUS VARIABLE=probing VALUE=True
+  _BED_MESH_CALIBRATE {rawparams}
+  SET_GCODE_VARIABLE MACRO=_KNOMI_STATUS VARIABLE=probing VALUE=False
+
+# For Z-Tilt printers (use QUAD_GANTRY_LEVEL on QGL printers):
+[gcode_macro Z_TILT_ADJUST]
+rename_existing: _Z_TILT_ADJUST
+gcode:
+  SET_GCODE_VARIABLE MACRO=_KNOMI_STATUS VARIABLE=qgling VALUE=True
+  _Z_TILT_ADJUST {rawparams}
+  SET_GCODE_VARIABLE MACRO=_KNOMI_STATUS VARIABLE=qgling VALUE=False
 ```
 
-Features:
-- **Interactive 240×240 live display preview** — adaptive light/dark contrast simulation matching on-device rendering before clicking **Apply & Save**
-- Theme color presets (including **Light Ceramic** white theme) + pickers (`accent`, `value`, `bed`, `bg`), live & stale backlight sliders (`1–16`), screen rotation (`0°/90°/180°/270°`), default boot page, **Idle Screen Sleep** (`Off / 5m / 10m / 30m`), configurable **PLA / PETG / ABS** preheat presets, and GIF toggles — persisted to `/config.json`
-- **Firmware Update (`.bin`)** — validates ESP32-S3 header, pauses serial telemetry cleanly, flashes `app0` at `0x10000` via host `esptool` (preserving `/gifs/` and `/config.json`), and reconnects automatically
-- **`_KNOMI_STATUS` Macro Helper** — 1-click copy snippet for automatic homing / probing / QGL animations
-- **Physical screen preview** (8 s temporary override, auto-returning to live Klipper telemetry)
-- Per-slot **Upload `.gif` / LVGL `.c`** with automatic `<=240×240` `GIF89a` + Global Color Table optimization, live progress bar, CRC-16 verification, and instant hot-reload
-
 ---
 
-## Option 2: CLI (`host/knomi_gifs.py`)
+## CLI Reference (`host/knomi_gifs.py`)
 
-```powershell
-# List ports, installed GIFs, LittleFS usage & PSRAM
-.\.venv\Scripts\python.exe host\knomi_gifs.py ports
-.\.venv\Scripts\python.exe host\knomi_gifs.py list --port COM7
+For headless scripting or bench testing from Windows/Linux:
+
+```bash
+# List serial ports or inspect installed GIFs, LittleFS usage & PSRAM
+python3 host/knomi_gifs.py ports
+python3 host/knomi_gifs.py list --port /dev/ttyUSB1
 
 # Upload a single .gif (or LVGL .c array) live over USB-C
-.\.venv\Scripts\python.exe host\knomi_gifs.py push standby path\to\standby.gif --port COM7
+python3 host/knomi_gifs.py push standby path/to/standby.gif --port /dev/ttyUSB1
 
-# Sync a folder of .gif / .c files
-.\.venv\Scripts\python.exe host\knomi_gifs.py sync path\to\gif_pack --port COM7
+# Sync an entire folder of .gif / .c files
+python3 host/knomi_gifs.py sync path/to/gif_pack --port /dev/ttyUSB1
 
 # Delete a slot (reverts immediately to vector UI)
-.\.venv\Scripts\python.exe host\knomi_gifs.py delete standby --port COM7
+python3 host/knomi_gifs.py delete standby --port /dev/ttyUSB1
 
-# Manage persistent colors, brightness, rotation, and GIF options
-.\.venv\Scripts\python.exe host\knomi_gifs.py config-get --port COM7
-.\.venv\Scripts\python.exe host\knomi_gifs.py config-set --port COM7 --accent "#06B6D4" --brightness 14 --rotation 0 --gif-temps true
-.\.venv\Scripts\python.exe host\knomi_gifs.py config-reset --port COM7
+# Read, update, or reset persistent /config.json settings
+python3 host/knomi_gifs.py config-get --port /dev/ttyUSB1
+python3 host/knomi_gifs.py config-set --port /dev/ttyUSB1 --accent "#06B6D4" --brightness 14 --rotation 0 --gif-temps true
+python3 host/knomi_gifs.py config-reset --port /dev/ttyUSB1
 ```
+
+*(Note: stop `knomi-usb.service` while using `knomi_gifs.py` directly on the same serial port, or just use Stealth Studio on port `6969` with zero downtime.)*

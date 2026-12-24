@@ -5,7 +5,9 @@
 # Usage:
 #   bash scripts/install.sh
 #   bash scripts/install.sh --port 6969 --dir "$HOME/knomi-usb" --read-only
+#   bash scripts/install.sh --socket /home/pi/printer_data/comms/klippy.sock --hz 4
 #   bash scripts/install.sh --uninstall
+#   bash scripts/install.sh --uninstall --purge
 set -euo pipefail
 
 REPO_URL="${KNOMI_REPO_URL:-https://github.com/MysteriousRSA/Knomi-USB.git}"
@@ -13,8 +15,11 @@ INSTALL_DIR="${KNOMI_INSTALL_DIR:-$HOME/knomi-usb}"
 WEB_PORT="${KNOMI_WEB_PORT:-6969}"
 WEB_HOST="${KNOMI_WEB_HOST:-0.0.0.0}"
 VID_PID="${KNOMI_VID_PID:-1a86:7522}"
+KLIPPER_SOCKET="${KNOMI_SOCKET:-}"
+TELEM_HZ="${KNOMI_HZ:-4}"
 READ_ONLY=0
 UNINSTALL=0
+PURGE=0
 SKIP_APT=0
 SERVICE_NAME="knomi-usb.service"
 
@@ -27,9 +32,12 @@ Options:
   --port <num>        Config Studio Web UI port (default: 6969)
   --host <addr>       Config Studio bind address (default: 0.0.0.0)
   --vid-pid <id>      KNOMI V2 USB VID:PID (default: 1a86:7522)
+  --socket <path>     Explicit Klipper Unix socket path (default: auto-detect)
+  --hz <num>          Active telemetry update rate in Hz (default: 4)
   --read-only         Disable touchscreen Klipper G-code control (monitor-only mode)
   --skip-apt          Skip installing optional python3-pil via apt
   --uninstall         Stop, disable, and remove the systemd service
+  --purge             With --uninstall, also delete the installation directory
   -h, --help          Show this help message
 EOF
 }
@@ -40,9 +48,12 @@ while [[ $# -gt 0 ]]; do
     --port)      WEB_PORT="$2"; shift 2 ;;
     --host)      WEB_HOST="$2"; shift 2 ;;
     --vid-pid)   VID_PID="$2"; shift 2 ;;
+    --socket)    KLIPPER_SOCKET="$2"; shift 2 ;;
+    --hz)        TELEM_HZ="$2"; shift 2 ;;
     --read-only) READ_ONLY=1; shift ;;
     --skip-apt)  SKIP_APT=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --purge)     PURGE=1; shift ;;
     -h|--help)   usage; exit 0 ;;
     *)           echo "Unknown option: $1" >&2; usage; exit 1 ;;
   esac
@@ -61,7 +72,13 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   sudo systemctl disable "$SERVICE_NAME" 2>/dev/null || true
   sudo rm -f "/etc/systemd/system/${SERVICE_NAME}"
   sudo systemctl daemon-reload
-  echo "Removed ${SERVICE_NAME}. Files in ${INSTALL_DIR} were kept (delete manually if desired)."
+  if [[ "$PURGE" -eq 1 && -n "$INSTALL_DIR" && "$INSTALL_DIR" != "/" && -d "$INSTALL_DIR" ]]; then
+    echo "==> Removing ${INSTALL_DIR}..."
+    rm -rf "$INSTALL_DIR"
+    echo "Removed ${SERVICE_NAME} and ${INSTALL_DIR}."
+  else
+    echo "Removed ${SERVICE_NAME}. Files in ${INSTALL_DIR} were kept (pass --purge to delete)."
+  fi
   exit 0
 fi
 
@@ -70,6 +87,12 @@ echo "    User:        ${RUN_USER}"
 echo "    Install dir: ${INSTALL_DIR}"
 echo "    Web UI:      http://$(hostname -f 2>/dev/null || hostname):${WEB_PORT}"
 echo "    USB VID:PID: ${VID_PID}"
+echo "    Rate:        ${TELEM_HZ} Hz"
+if [[ -n "$KLIPPER_SOCKET" ]]; then
+  echo "    Socket:      ${KLIPPER_SOCKET}"
+else
+  echo "    Socket:      auto-detect"
+fi
 echo "    Control:     $([[ "$READ_ONLY" -eq 1 ]] && echo 'Read-only (monitor only)' || echo 'Enabled (allowlisted touch controls)')"
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -88,12 +111,28 @@ if [[ "$SKIP_APT" -eq 0 ]] && ! python3 -c "import PIL" >/dev/null 2>&1; then
   fi
 fi
 
-# Locate source host/ directory (either running inside a cloned repo or clone fresh)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+# Optional esptool hint for browser .bin firmware updates
+if command -v esptool >/dev/null 2>&1 || command -v esptool.py >/dev/null 2>&1 || python3 -m esptool version >/dev/null 2>&1; then
+  ESPTOOL_STATUS="available (browser .bin updates enabled)"
+else
+  ESPTOOL_STATUS="not found (optional — install 'pip install esptool' for browser .bin flashing)"
+fi
+
+# Locate source host/ directory (safe under `set -u` when piped via `curl | bash`)
+SCRIPT_SRC="${BASH_SOURCE[0]:-}"
+SCRIPT_DIR=""
+if [[ -n "$SCRIPT_SRC" && -e "$SCRIPT_SRC" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SRC")" 2>/dev/null && pwd || true)"
+fi
+
 SRC_HOST_DIR=""
 if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/../host/knomi_usb_bridge.py" ]]; then
   SRC_HOST_DIR="$(cd "${SCRIPT_DIR}/../host" && pwd)"
 else
+  if ! command -v git >/dev/null 2>&1; then
+    echo "ERROR: git is required when running install.sh outside a cloned repo." >&2
+    exit 1
+  fi
   TMP_CLONE="$(mktemp -d)"
   trap 'rm -rf "$TMP_CLONE"' EXIT
   echo "==> Cloning Knomi-USB from ${REPO_URL}..."
@@ -101,12 +140,13 @@ else
   SRC_HOST_DIR="${TMP_CLONE}/host"
 fi
 
-echo "==> Installing host bridge, Config Studio, and default GIF pack into ${INSTALL_DIR}..."
+echo "==> Installing host bridge, Config Studio, and GIF packs into ${INSTALL_DIR}..."
 mkdir -p "${INSTALL_DIR}/default_gifs"
-cp -f "${SRC_HOST_DIR}/knomi_usb_bridge.py" "${INSTALL_DIR}/"
-cp -f "${SRC_HOST_DIR}/knomi_studio.py" "${INSTALL_DIR}/"
-cp -f "${SRC_HOST_DIR}/knomi_gifs.py" "${INSTALL_DIR}/"
-cp -f "${SRC_HOST_DIR}/test_bridge.py" "${INSTALL_DIR}/"
+for f in knomi_usb_bridge.py knomi_studio.py knomi_gifs.py generate_default_gifs.py test_bridge.py; do
+  if [[ -f "${SRC_HOST_DIR}/${f}" ]]; then
+    cp -f "${SRC_HOST_DIR}/${f}" "${INSTALL_DIR}/"
+  fi
+done
 if [[ -d "${SRC_HOST_DIR}/default_gifs" ]]; then
   cp -f "${SRC_HOST_DIR}/default_gifs/"*.gif "${INSTALL_DIR}/default_gifs/" 2>/dev/null || true
 fi
@@ -116,6 +156,10 @@ if [[ -d "${SRC_HOST_DIR}/gif_packs" ]]; then
 fi
 chmod +x "${INSTALL_DIR}/knomi_usb_bridge.py" "${INSTALL_DIR}/knomi_studio.py" "${INSTALL_DIR}/knomi_gifs.py"
 
+if [[ "$(id -u)" -eq 0 && "$RUN_USER" != "root" ]]; then
+  chown -R "${RUN_USER}:${RUN_GROUP}" "${INSTALL_DIR}"
+fi
+
 # Ensure user can access /dev/ttyUSB*
 if getent group dialout >/dev/null 2>&1; then
   if ! id -nG "$RUN_USER" | grep -qw dialout; then
@@ -124,13 +168,16 @@ if getent group dialout >/dev/null 2>&1; then
   fi
 fi
 
-# Verify unit tests cleanly before starting service
+# Verify unit tests cleanly before starting/restarting service
 echo "==> Running host self-tests..."
 python3 -m unittest discover -s "${INSTALL_DIR}" -v
 
-EXTRA_FLAGS=""
+EXTRA_FLAGS="--hz ${TELEM_HZ}"
+if [[ -n "$KLIPPER_SOCKET" ]]; then
+  EXTRA_FLAGS="${EXTRA_FLAGS} --socket ${KLIPPER_SOCKET}"
+fi
 if [[ "$READ_ONLY" -eq 1 ]]; then
-  EXTRA_FLAGS="--read-only"
+  EXTRA_FLAGS="${EXTRA_FLAGS} --read-only"
 fi
 
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}"
@@ -158,8 +205,24 @@ WantedBy=multi-user.target
 EOF
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now "$SERVICE_NAME"
+sudo systemctl enable "$SERVICE_NAME"
+sudo systemctl restart "$SERVICE_NAME"
 sleep 1.5
+
+# Detect KNOMI V2 USB device via sysfs
+TARGET_VID="$(echo "$VID_PID" | cut -d: -f1 | tr '[:upper:]' '[:lower:]')"
+TARGET_PID="$(echo "$VID_PID" | cut -d: -f2 | tr '[:upper:]' '[:lower:]')"
+USB_DETECTED="not detected yet (plug in KNOMI V2 via USB-C; bridge auto-connects)"
+for dev in /sys/bus/usb/devices/*; do
+  if [[ -r "${dev}/idVendor" && -r "${dev}/idProduct" ]]; then
+    v="$(tr '[:upper:]' '[:lower:]' < "${dev}/idVendor")"
+    p="$(tr '[:upper:]' '[:lower:]' < "${dev}/idProduct")"
+    if [[ "$v" == "$TARGET_VID" && "$p" == "$TARGET_PID" ]]; then
+      USB_DETECTED="detected (${VID_PID})"
+      break
+    fi
+  fi
+done
 
 HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
 HOST_NAME="$(hostname 2>/dev/null || echo 'localhost')"
@@ -168,6 +231,8 @@ echo ""
 echo "================================================================="
 echo "  Knomi-USB installed and running!"
 echo "================================================================="
+echo "  KNOMI V2 USB:    ${USB_DETECTED}"
+echo "  esptool:         ${ESPTOOL_STATUS}"
 echo "  Service status:  sudo systemctl status ${SERVICE_NAME}"
 echo "  Live logs:       journalctl -u ${SERVICE_NAME} -f"
 echo "  Config Studio:   http://${HOST_NAME}.local:${WEB_PORT}"
@@ -175,6 +240,7 @@ if [[ -n "$HOST_IP" ]]; then
   echo "                   http://${HOST_IP}:${WEB_PORT}"
 fi
 echo ""
+echo "  Re-run this installer anytime to update host files & restart."
 echo "  Note: Make sure your KNOMI V2 is flashed with Knomi-USB firmware"
 echo "  (see README.md for esptool / PlatformIO flashing instructions)."
 echo "================================================================="

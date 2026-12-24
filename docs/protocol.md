@@ -20,7 +20,7 @@
 - **Delimiter:** `*` (the last `*` before `\n` separates the framed payload from the checksum).
 - **Checksum:** 4 uppercase hexadecimal digits of **CRC-16/CCITT-FALSE** (`poly = 0x1021`, `init = 0xFFFF`, `refin = false`, `refout = false`, `xorout = 0x0000`) computed over all ASCII/UTF-8 bytes from `@` through the byte immediately preceding `*` (e.g. `@K1,{"seq":1,...}`).
 - **Terminator:** `\n` (`\r\n` is accepted).
-- **Max frame length:** `512` bytes including prefix, CRC, and newline.
+- **Max frame length:** `1536` bytes including prefix, CRC, and newline (`KNOMI_MAX_FRAME_LEN`).
 
 ---
 
@@ -76,8 +76,8 @@ Sent at `4–10 Hz` while the host service is running (recommended default: `4 H
 All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,<json>*<CRC16>\n`, max 640 bytes):
 
 - **Device Config (`@K1C,` → `@K1CR,`):**
-  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`, `gif_temps`, `sleep_min`, `presets`)
-  - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately
+  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`, `gif_temps`, `sleep_min`, `sleep_brightness`, `presets`)
+  - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately. Also accepts color aliases `primary` (`accent`) and `secondary` (`bed`). `sleep_brightness` is `0` (backlight off / sleep) or `1–15` (dimmed backlight when idle).
   - `{"op":"reset"}` — restores default settings without removing GIFs
   - `{"op":"reboot"}` — flushes ACK and performs a clean `ESP.restart()`
   - `{"op":"factory_reset"}` — removes `/gifs/*` and `/config.json`, restores defaults, and reboots
@@ -98,7 +98,7 @@ All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,
 Emitted once per second by the firmware (read-only diagnostic heartbeat; safe to ignore if the host only writes):
 
 ```text
-@K1R,{"fw":"0.9.0","seq":42,"ok":42,"bad":0,"stale":0,"cr":1}*XXXX\n
+@K1R,{"fw":"0.9.8","seq":42,"ok":42,"bad":0,"stale":0,"cr":1}*XXXX\n
 ```
 
 | Field | Type | Meaning |

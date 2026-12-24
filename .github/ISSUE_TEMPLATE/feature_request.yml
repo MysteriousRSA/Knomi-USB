@@ -1,0 +1,45 @@
+name: Feature Request
+description: Suggest an improvement, new screen, GIF pack feature, or printer integration.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Got an idea to make Knomi-USB better? Share the problem you're solving and any mockups or references!
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Firmware / Display / Touch
+        - Config Studio Web UI
+        - GIF Upload / GIF Packs
+        - Klipper Bridge / USB Link
+        - Installer / Service
+        - Documentation / Guides
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What are you trying to do that isn't possible or feels awkward right now?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you'd like the feature to work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives, Mockups, or References
+      description: Optional sketches, links, or alternative approaches you've considered.

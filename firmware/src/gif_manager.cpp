@@ -85,7 +85,7 @@ void abort_upload() {
 }
 
 void format_reply(const char *json_body, char *out, size_t out_size) {
-    char frame_body[480];
+    char frame_body[1088];
     int n = snprintf(frame_body, sizeof(frame_body), "@K1GR,%s", json_body);
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(frame_body)) {
         out[0] = '\0';
@@ -275,7 +275,7 @@ void gif_manager_handle_command(const char *json_str, char *reply_out, size_t re
     const char *op = doc["op"] | "";
 
     if (strcmp(op, "list") == 0) {
-        StaticJsonDocument<512> resp;
+        StaticJsonDocument<2048> resp;
         resp["op"] = "list";
         resp["ok"] = 1;
         resp["total"] = static_cast<uint32_t>(LittleFS.totalBytes());
@@ -302,11 +302,12 @@ void gif_manager_handle_command(const char *json_str, char *reply_out, size_t re
                         fo["s"] = static_cast<uint32_t>(entry.size());
                     }
                 }
+                entry.close();
                 entry = dir.openNextFile();
             }
             dir.close();
         }
-        char body[460];
+        char body[1024];
         serializeJson(resp, body, sizeof(body));
         format_reply(body, reply_out, reply_out_size);
         return;

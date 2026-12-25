@@ -33,7 +33,7 @@ uint8_t  g_applied_rotation  = 0;
 uint32_t g_action_seq        = 0;
 
 char g_cmd_json[KNOMI_MAX_FRAME_LEN];
-char g_cmd_reply[560];
+char g_cmd_reply[1152];
 
 void apply_hardware_config(bool is_stale) {
     if (g_cfg.rotation != g_applied_rotation) {

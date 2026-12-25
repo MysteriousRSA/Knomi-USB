@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import io
 import json
 import logging
@@ -22,24 +23,9 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-try:
-    from PIL import Image, ImageSequence  # type: ignore
-
-    HAS_PIL = True
-except ImportError:
-    Image = None
-    ImageSequence = None
-    HAS_PIL = False
-
+HAS_PIL = importlib.util.find_spec("PIL") is not None
 LOG = logging.getLogger("knomi_gifs")
-
-try:
-    from serial.tools import list_ports  # type: ignore
-
-    HAS_PYSERIAL = True
-except ImportError:
-    list_ports = None
-    HAS_PYSERIAL = False
+HAS_PYSERIAL = importlib.util.find_spec("serial") is not None
 
 from knomi_usb_bridge import (
     NonResettingSerial,
@@ -141,10 +127,12 @@ def normalize_gif_for_lvgl(
     if w > max_dim or h > max_dim:
         reasons.append(f"{w}x{h}")
 
-    if not HAS_PIL or Image is None or ImageSequence is None:
+    if not HAS_PIL:
         raise ValueError(
             f"GIF is incompatible with display ({', '.join(reasons)}); install python3-pil on host for auto-conversion."
         )
+
+    from PIL import Image, ImageSequence  # type: ignore
 
     # Parse background color for clean alpha compositing
     bg_clean = bg_hex.lstrip("#")
@@ -231,7 +219,9 @@ def extract_gif_bytes(data: bytes, filename: str = "") -> bytes:
 
 def list_serial_ports() -> list[dict[str, Any]]:
     ports: list[dict[str, Any]] = []
-    if HAS_PYSERIAL and list_ports is not None:
+    if HAS_PYSERIAL:
+        from serial.tools import list_ports  # type: ignore
+
         for p in list_ports.comports():
             vid_pid = f"{p.vid:04X}:{p.pid:04X}" if (p.vid is not None and p.pid is not None) else ""
             is_knomi = (p.vid == 0x1A86 and p.pid in (0x7522, 0x7523)) or ("CH340" in (p.description or "").upper())

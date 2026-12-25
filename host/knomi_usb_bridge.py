@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import errno
+import functools
 import glob
 import importlib.util
 import json
@@ -45,13 +47,17 @@ try:
 except ImportError:
     HAS_TERMIOS = False
 
-try:
-    import serial as pyserial  # type: ignore
-
-    HAS_PYSERIAL = True
-except ImportError:
+if HAS_TERMIOS and os.name == "posix":
     pyserial = None
     HAS_PYSERIAL = False
+else:
+    try:
+        import serial as pyserial  # type: ignore
+
+        HAS_PYSERIAL = True
+    except ImportError:
+        pyserial = None
+        HAS_PYSERIAL = False
 
 
 LOG = logging.getLogger("knomi_usb_bridge")
@@ -91,11 +97,13 @@ TIOCMBIC = 0x5417
 TIOCM_DTR = 0x002
 TIOCM_RTS = 0x004
 
-IDLE_TX_HZ = 1.25  # 800 ms period while idle (well under 1.5 s STALE threshold)
+IDLE_TX_HZ = 1.0  # 1.0 s period while idle (well under 1.5 s STALE threshold)
 
 
 def crc16_ccitt(data: bytes) -> int:
     """CRC-16/CCITT-FALSE (poly=0x1021, init=0xFFFF, xorout=0x0000)."""
+    if hasattr(binascii, "crc_hqx"):
+        return binascii.crc_hqx(data, 0xFFFF)
     crc = 0xFFFF
     for b in data:
         crc ^= b << 8
@@ -386,18 +394,23 @@ def validate_esp32s3_firmware_bin(data: bytes) -> None:
         raise ValueError(f"Invalid ESP32 image header (0x{data[0]:02X}; expected 0xE9)")
 
 
-def find_esptool_cmd() -> list[str]:
-    """Locate esptool executable on the Linux host for browser-triggered USB-C flashing."""
+@functools.lru_cache(maxsize=1)
+def _find_esptool_cmd_cached() -> tuple[str, ...]:
     local_venv = pathlib.Path(__file__).resolve().parent / ".esptool-venv" / "bin" / "esptool"
     if local_venv.is_file() and os.access(local_venv, os.X_OK):
-        return [str(local_venv)]
+        return (str(local_venv),)
     for cand in ("esptool", "esptool.py"):
         found = shutil.which(cand)
         if found:
-            return [found]
+            return (found,)
     if importlib.util.find_spec("esptool") is not None:
-        return [sys.executable, "-m", "esptool"]
-    return []
+        return (sys.executable, "-m", "esptool")
+    return ()
+
+
+def find_esptool_cmd() -> list[str]:
+    """Locate esptool executable on the Linux host for browser-triggered USB-C flashing."""
+    return list(_find_esptool_cmd_cached())
 
 
 def build_telemetry_payload(
@@ -628,19 +641,18 @@ class KlipperUDSClient:
             self._next_retry_at = now + self._backoff
             self._backoff = min(5.0, self._backoff * 1.5)
 
-    def poll(self, timeout: float = 0.0) -> bool:
+    def fileno(self) -> Optional[int]:
+        if not self.connected or self.sock is None:
+            return None
+        try:
+            return self.sock.fileno()
+        except OSError:
+            return None
+
+    def drain_readable(self) -> bool:
+        """Read all currently available bytes from the non-blocking UDS socket."""
         if not self.connected or self.sock is None:
             return False
-
-        try:
-            rlist, _, _ = select.select([self.sock], [], [], timeout)
-        except (OSError, ValueError):
-            self._handle_disconnect("select error")
-            return False
-
-        if not rlist:
-            return False
-
         changed = False
         try:
             while True:
@@ -669,6 +681,20 @@ class KlipperUDSClient:
             if self._handle_message(msg):
                 changed = True
         return changed
+
+    def poll(self, timeout: float = 0.0) -> bool:
+        if not self.connected or self.sock is None:
+            return False
+
+        try:
+            rlist, _, _ = select.select([self.sock], [], [], timeout)
+        except (OSError, ValueError):
+            self._handle_disconnect("select error")
+            return False
+
+        if not rlist:
+            return False
+        return self.drain_readable()
 
     def _handle_disconnect(self, reason: str) -> None:
         LOG.warning("Klipper UDS disconnected (%s); will reconnect", reason)
@@ -758,6 +784,9 @@ class NonResettingSerial:
     @property
     def is_open(self) -> bool:
         return self._fd is not None or self._pyser is not None
+
+    def fileno(self) -> Optional[int]:
+        return self._fd
 
     def wait_readable(self, timeout: float = 0.005) -> None:
         if self._fd is not None:
@@ -1069,6 +1098,13 @@ class BridgeController:
         with self.serial_lock:
             self._preview_payload = None
             self._preview_until = 0.0
+
+    def has_active_preview(self, now: float) -> bool:
+        with self.serial_lock:
+            if self._preview_payload is not None and now < self._preview_until:
+                return True
+            self._preview_payload = None
+            return False
 
     def active_preview(self, now: float) -> Optional[dict[str, Any]]:
         with self.serial_lock:
@@ -1618,6 +1654,42 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _quick_state_sig(
+    status: dict[str, dict[str, Any]],
+    uds_connected: bool,
+    chamber_obj: Optional[str],
+    control_enabled: bool,
+) -> tuple[Any, ...]:
+    if not uds_connected:
+        return ("offline", "disconnected", "", 0.0, 0.0, None, False, control_enabled)
+    ps = status.get("print_stats", {})
+    wh = status.get("webhooks", {})
+    ext = status.get("extruder", {})
+    bed = status.get("heater_bed", {})
+    km = status.get("gcode_macro _KNOMI_STATUS", {})
+    act = ""
+    if isinstance(km, dict):
+        for key in ("homing", "probing", "qgling", "heating_nozzle", "heating_bed"):
+            if km.get(key):
+                act = key
+                break
+    ctg = None
+    if chamber_obj:
+        chm = status.get(chamber_obj, {})
+        if isinstance(chm, dict) and "target" in chm:
+            ctg = round(_safe_float(chm.get("target"), 0.0), 1)
+    return (
+        str(ps.get("state") or "standby").lower()[:15],
+        str(wh.get("state") or "ready").lower()[:15],
+        act,
+        round(_safe_float(ext.get("target"), 0.0), 1),
+        round(_safe_float(bed.get("target"), 0.0), 1),
+        ctg,
+        bool(ext.get("can_extrude", False)),
+        control_enabled,
+    )
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(
@@ -1676,67 +1748,91 @@ def main(argv: Optional[list[str]] = None) -> int:
                             ctrl.invalidate_cache()
                             was_serial_open = opened
 
-            wait_s = max(0.0, min(0.05, next_tx - now))
-            uds_changed = False
-            if uds.connected:
-                uds_changed = uds.poll(timeout=wait_s)
+            if ctrl.is_flashing:
+                time.sleep(0.1)
+                continue
+
+            rfds: list[int] = []
+            uds_fd = uds.fileno()
+            if uds_fd is not None:
+                rfds.append(uds_fd)
+            ser_fd = ser.fileno() if ser is not None else None
+            if ser_fd is not None:
+                rfds.append(ser_fd)
+
+            wait_s = max(0.0, next_tx - now)
+            needs_pyser_poll = ser is not None and ser.is_open and ser_fd is None
+            if needs_pyser_poll:
+                wait_s = min(0.05, wait_s)
             else:
+                wait_s = min(1.0 if rfds else 0.25, wait_s)
+
+            rlist: list[int] = []
+            if rfds:
+                try:
+                    rlist, _, _ = select.select(rfds, [], [], wait_s)
+                except (OSError, ValueError):
+                    rlist = []
+            elif wait_s > 0:
                 time.sleep(wait_s)
 
+            uds_changed = False
+            if uds_fd is not None and uds_fd in rlist:
+                uds_changed = uds.drain_readable()
+
             if ser is not None and not ctrl.is_flashing:
-                with ctrl.serial_lock:
-                    if not ctrl.is_flashing and ser.is_open:
-                        for rx_line in ser.read_lines():
-                            hb = parse_prefixed_reply(rx_line, "@K1R")
-                            if hb:
-                                ctrl.note_heartbeat(hb)
-                                LOG.debug("KNOMI heartbeat: %s", rx_line)
-                                continue
-                            act_req = parse_prefixed_reply(rx_line, "@K1A")
-                            if act_req:
-                                ctrl.handle_device_action_async(act_req)
+                should_read_ser = (ser_fd is not None and ser_fd in rlist) or needs_pyser_poll
+                if should_read_ser:
+                    with ctrl.serial_lock:
+                        if not ctrl.is_flashing and ser.is_open:
+                            for rx_line in ser.read_lines():
+                                hb = parse_prefixed_reply(rx_line, "@K1R")
+                                if hb:
+                                    ctrl.note_heartbeat(hb)
+                                    LOG.debug("KNOMI heartbeat: %s", rx_line)
+                                    continue
+                                act_req = parse_prefixed_reply(rx_line, "@K1A")
+                                if act_req:
+                                    ctrl.handle_device_action_async(act_req)
 
             if ctrl.is_flashing:
-                next_tx = now + 0.1
+                next_tx = time.monotonic() + 0.1
                 continue
 
             now = time.monotonic()
-            # Trigger immediate TX if preview or state/target changed while throttled
-            preview = ctrl.active_preview(now)
-            if preview is not None:
-                candidate = preview
-            else:
-                caps = ctrl.get_capabilities()
-                send_host = studio_host_url if (studio_host_url and ((seq + 1) <= 3 or (seq + 1) % 5 == 0)) else None
-                candidate = build_telemetry_payload(
-                    uds.status,
-                    seq=seq + 1,
-                    uds_connected=uds.connected,
-                    backlight=args.backlight,
-                    chamber_obj=uds.chamber_object,
-                    caps_mask=caps["mask"],
-                    host_url=send_host,
-                )
-            sig = (
-                candidate.get("st"),
-                candidate.get("ks"),
-                candidate.get("act"),
-                candidate.get("ntg"),
-                candidate.get("btg"),
-                candidate.get("ctg"),
-                candidate.get("caps"),
+            has_prev = ctrl.has_active_preview(now)
+            quick_sig = (
+                _quick_state_sig(uds.status, uds.connected, uds.chamber_object, ctrl.control_enabled)
+                if (uds_changed or now >= next_tx)
+                else last_sent_sig
             )
-            urgent = (preview is not None and (now >= next_tx - 0.5)) or (uds_changed and sig != last_sent_sig)
+            urgent = (has_prev and (now >= next_tx - 0.5)) or (uds_changed and quick_sig != last_sent_sig)
 
             if now >= next_tx or urgent:
                 if uds.connected and not uds.subscribed and (now - start_t) < 1.0:
                     next_tx = now + 0.05
                     continue
 
+                preview = ctrl.active_preview(now) if has_prev else None
+                if preview is not None:
+                    candidate = preview
+                else:
+                    caps = ctrl.get_capabilities()
+                    send_host = studio_host_url if (studio_host_url and ((seq + 1) <= 3 or (seq + 1) % 5 == 0)) else None
+                    candidate = build_telemetry_payload(
+                        uds.status,
+                        seq=seq + 1,
+                        uds_connected=uds.connected,
+                        backlight=args.backlight,
+                        chamber_obj=uds.chamber_object,
+                        caps_mask=caps["mask"],
+                        host_url=send_host,
+                    )
+
                 seq += 1
                 candidate["seq"] = seq
                 ctrl.last_payload = candidate
-                last_sent_sig = sig
+                last_sent_sig = quick_sig
                 frame = encode_frame(candidate)
 
                 if args.dry_run:

@@ -197,6 +197,9 @@ ExecStart=/usr/bin/python3 -u ${INSTALL_DIR}/knomi_usb_bridge.py --serial-vid-pi
 Restart=always
 RestartSec=2
 TimeoutStopSec=5
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 StandardOutput=journal
 StandardError=journal
 

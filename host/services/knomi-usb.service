@@ -17,6 +17,9 @@ ExecStart=/usr/bin/python3 /home/riccorbypro/knomi-usb/knomi_usb_bridge.py \
 Restart=always
 RestartSec=2
 TimeoutStopSec=5
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 
 [Install]
 WantedBy=multi-user.target

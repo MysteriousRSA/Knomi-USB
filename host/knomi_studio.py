@@ -2676,8 +2676,14 @@ gcode:`;
     try { await importPresetPayload(shared, false); } catch (e) { toast('Invalid shared preset: ' + e.message); }
   }
 })();
-setInterval(() => { if (!document.hidden) pollTelemetry(); }, 2500);
-setInterval(() => { if (!document.hidden) drawSimulator(); }, 66);
+setInterval(() => { if (!document.hidden) pollTelemetry(); }, 4000);
+setInterval(() => {
+  if (document.hidden || simPage !== 0 || localGifUrl) return;
+  const st = document.getElementById('simStateSel').value;
+  if (st === 'standby' || st === 'paused' || st === 'complete' || st === 'error' || st === 'stale') {
+    drawSimulator();
+  }
+}, 66);
 </script>
 </body>
 </html>

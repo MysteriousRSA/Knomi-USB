@@ -389,8 +389,14 @@ class BridgeTests(unittest.TestCase):
 
         bk_dir = pathlib.Path(__file__).resolve().parent / "gif_packs" / "boykisser-dark"
         gifs = sorted(bk_dir.glob("*.gif"))
-        self.assertEqual(len(gifs), 9)
+        self.assertEqual(len(gifs), 10)
         self.assertFalse((bk_dir / "print_ok.gif").exists())
+        self.assertTrue((bk_dir / "heating_nozzle.gif").exists())
+        self.assertTrue((bk_dir / "heating_bed.gif").exists())
+        self.assertEqual(
+            (bk_dir / "heating_nozzle.gif").read_bytes(),
+            (bk_dir / "heating_bed.gif").read_bytes(),
+        )
         for gp in gifs:
             raw = gp.read_bytes()
             info = inspect_gif_header(raw)

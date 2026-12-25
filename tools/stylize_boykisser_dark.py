@@ -32,8 +32,9 @@ SLOT_SPECS: list[tuple[str, str, tuple[int, int, int], str, float, int]] = [
     ("gif_homing/gif_homing.gif",   "homing",         (0xFB, 0x0E, 0x2A), "homing",  0.76, 118),
     ("gif_probing/gif_probing.gif", "probing",        (0x25, 0x63, 0xEB), "probing", 0.76, 118),
     ("gif_qgling/gif_qgling.gif",   "qgling",         (0x38, 0xBD, 0xF8), "qgling",  0.75, 118),
-    ("gif_heated/gif_heated.gif",   "heating_nozzle", (0xFF, 0x4D, 0x2A), "heating", 0.76, 118),
-    ("gif_print/gif_print.gif",     "printing",       (0xFB, 0x0E, 0x2A), "printing",0.76, 118),
+    ("gif_heated/gif_heated.gif",   "heating_nozzle", (0xE2, 0xE8, 0xF0), "heating",  0.72, 116),
+    ("gif_heated/gif_heated.gif",   "heating_bed",    (0xE2, 0xE8, 0xF0), "heating",  0.72, 116),
+    ("gif_print/gif_print.gif",     "printing",       (0xFB, 0x0E, 0x2A), "printing", 0.72, 118),
     ("gif_printed/gif_printed.gif", "printed",        (0x22, 0xC5, 0x5E), "printed", 0.76, 118),
     ("gif_welcome.gif",             "paused",         (0xF5, 0x9E, 0x0B), "paused",  0.76, 118),
 ]
@@ -79,6 +80,9 @@ def draw_thematic_overlay(
     total_frames: int,
 ) -> Image.Image:
     """Draw crisp AB-1 ring + subtle thematic animation overlay on a 240x240 RGBA layer."""
+    # Leave printing and heating completely ringless so the live firmware progress ring is the ONLY ring
+    if kind in ("printing", "heating"):
+        return canvas
     ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
     phase = (frame_idx / max(1, total_frames)) * 2.0 * math.pi
@@ -297,9 +301,12 @@ def stylize_frame(
     if is_print_ok:
         out = Image.alpha_composite(out.convert("RGBA"), hand_img).convert("RGB")
 
-    # 7b. Clip interior cleanly to R <= 105 so no wrist/line ever crosses the outer ring!
+    # 7b. Clip interior cleanly so artwork never touches outer ring (tighter R<=94 for live firmware progress ring)
     clip_mask = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(clip_mask).ellipse([14, 14, 225, 225], fill=255)
+    if kind in ("printing", "heating"):
+        ImageDraw.Draw(clip_mask).ellipse([26, 26, 213, 213], fill=255)
+    else:
+        ImageDraw.Draw(clip_mask).ellipse([14, 14, 225, 225], fill=255)
     black_bg = Image.new("RGB", (W, H), (0, 0, 0))
     black_bg.paste(out, (0, 0), clip_mask)
     out = black_bg

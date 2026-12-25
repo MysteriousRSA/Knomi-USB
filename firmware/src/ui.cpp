@@ -129,6 +129,7 @@ lv_obj_t *g_p2_bottom    = nullptr;
 lv_obj_t *g_toast_bg     = nullptr;
 lv_obj_t *g_toast_lbl    = nullptr;
 uint32_t  g_toast_until  = 0;
+uint8_t   g_gif_arc_mode = 0;  // 0=none, 1=printing, 2=heat_nozzle, 3=heat_bed
 
 bool is_light_hex(uint32_t hex) {
     const uint32_t r = (hex >> 16) & 0xFFU;
@@ -309,10 +310,14 @@ const char *resolve_gif_slot(const TelemetryState &state, const DeviceConfig &cf
         return gif_manager_has_slot("error") ? "error" : nullptr;
     }
     if (is_heating_nozzle(state) && !(strcmp(state.print_state, "printing") == 0 && state.progress > 0.01f)) {
-        return gif_manager_has_slot("heating_nozzle") ? "heating_nozzle" : nullptr;
+        if (gif_manager_has_slot("heating_nozzle")) return "heating_nozzle";
+        if (gif_manager_has_slot("heating_bed"))    return "heating_bed";
+        return nullptr;
     }
     if (is_heating_bed(state) && !(strcmp(state.print_state, "printing") == 0 && state.progress > 0.01f)) {
-        return gif_manager_has_slot("heating_bed") ? "heating_bed" : nullptr;
+        if (gif_manager_has_slot("heating_bed"))    return "heating_bed";
+        if (gif_manager_has_slot("heating_nozzle")) return "heating_nozzle";
+        return nullptr;
     }
     if (strcmp(state.print_state, "printing") == 0) {
         if (cfg.print_gif) {
@@ -590,13 +595,18 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
     const bool view_changed = (view != s_last_view);
     s_last_view = view;
 
+    const bool gif_is_printing = (view == AutoView::Gif) && (strcmp(state.print_state, "printing") == 0);
+    const bool gif_is_heat_noz = (view == AutoView::Gif) && !gif_is_printing && !is_stale && is_heating_nozzle(state);
+    const bool gif_is_heat_bed = (view == AutoView::Gif) && !gif_is_printing && !is_stale && !gif_is_heat_noz && is_heating_bed(state);
+    const bool gif_has_progress_arc = gif_is_printing || gif_is_heat_noz || gif_is_heat_bed;
+
     set_hidden(g_face_group,  view != AutoView::Face);
     set_hidden(g_heat_group,  view != AutoView::Heating && view != AutoView::Uploading);
     set_hidden(g_print_group, view != AutoView::Printing);
     set_hidden(g_gif_group,   view != AutoView::Gif);
     // Keep precision tick ring exclusively on Standby/Visor so Printing & Heating stay airy
     set_hidden(g_p0_meter,    view != AutoView::Face);
-    set_hidden(g_p0_arc,      view == AutoView::Gif && !(strcmp(state.print_state, "printing") == 0));
+    set_hidden(g_p0_arc,      view == AutoView::Gif && !gif_has_progress_arc);
 
     if (view == AutoView::Uploading) {
         uint32_t done = 0, total = 1;
@@ -627,9 +637,31 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
     }
 
     if (view == AutoView::Gif) {
-        if (strcmp(state.print_state, "printing") == 0) {
-            set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(state.progress * 1000.0f)));
+        if (gif_has_progress_arc) {
+            const uint8_t want_mode = gif_is_printing ? 1 : (gif_is_heat_noz ? 2 : 3);
+            const lv_color_t arc_col = (want_mode == 3) ? g_col_bed : g_col_accent;
+            const lv_color_t arc_dk  = (want_mode == 3) ? g_col_bed_dk : g_col_accent_dk;
+            if (view_changed || want_mode != g_gif_arc_mode) {
+                lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_MAIN);
+                lv_obj_set_style_arc_width(g_p0_arc, 9, LV_PART_INDICATOR);
+                lv_obj_set_style_arc_color(g_p0_arc, arc_dk, LV_PART_MAIN);
+                lv_obj_set_style_arc_color(g_p0_arc, arc_col, LV_PART_INDICATOR);
+                lv_obj_set_style_arc_opa(g_p0_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+                g_gif_arc_mode = want_mode;
+            }
+            float ratio = 0.0f;
+            if (gif_is_printing) {
+                ratio = state.progress;
+            } else if (gif_is_heat_noz && state.nozzle_target > 1.0f) {
+                ratio = state.nozzle_temp / state.nozzle_target;
+            } else if (gif_is_heat_bed && state.bed_target > 1.0f) {
+                ratio = state.bed_temp / state.bed_target;
+            }
+            ratio = fmaxf(0.0f, fminf(1.0f, ratio));
+            set_arc_if_changed(g_p0_arc, static_cast<int32_t>(lroundf(ratio * 1000.0f)));
             lv_obj_move_foreground(g_p0_arc);
+        } else {
+            g_gif_arc_mode = 0;
         }
         const bool show_stale = (!state.has_data || is_stale);
         set_hidden(g_gif_stale_bg, !show_stale);
@@ -640,11 +672,15 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
             lv_obj_set_style_img_opa(g_gif_obj, show_stale ? LV_OPA_50 : LV_OPA_COVER, 0);
             g_gif_was_stale = show_stale;
         }
-        const bool show_temps = cfg.gif_temps && state.has_data &&
-            (strcmp(g_active_gif, "standby") == 0 || strcmp(g_active_gif, "voron") == 0);
+        const bool show_standby_temps = (strcmp(g_active_gif, "standby") == 0 || strcmp(g_active_gif, "voron") == 0);
+        const bool show_temps = cfg.gif_temps && state.has_data && (show_standby_temps || gif_is_heat_noz || gif_is_heat_bed);
         set_hidden(g_gif_temps_bg, !show_temps);
         if (show_temps) {
-            if (state.has_chamber) {
+            if (gif_is_heat_noz) {
+                snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0 / %.0f\xC2\xB0", state.nozzle_temp, state.nozzle_target);
+            } else if (gif_is_heat_bed) {
+                snprintf(buf, sizeof(buf), "B %.0f\xC2\xB0 / %.0f\xC2\xB0", state.bed_temp, state.bed_target);
+            } else if (state.has_chamber) {
                 snprintf(buf, sizeof(buf), "N %.0f\xC2\xB0  B %.0f\xC2\xB0  C %.0f\xC2\xB0",
                          state.nozzle_temp, state.bed_temp, state.chamber_temp);
             } else {
@@ -1096,6 +1132,7 @@ void ui_apply_config(const DeviceConfig &cfg) {
     if (g_p2_bottom)  lv_obj_set_style_text_color(g_p2_bottom, g_col_accent, 0);
 
     g_last_cfg = cfg;
+    g_gif_arc_mode = 0;
     if (!cfg.use_gifs) ui_stop_gif();
     ui_menu_apply_config(cfg);
     refresh_page_visibility();

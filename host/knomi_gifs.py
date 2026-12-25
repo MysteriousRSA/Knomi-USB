@@ -15,10 +15,13 @@ import importlib.util
 import io
 import json
 import logging
+import os
 import pathlib
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -199,6 +202,67 @@ def normalize_gif_for_lvgl(
     note = f"Auto-converted ({', '.join(reasons)}, {len(raw)/1024:.0f} KB -> {tw}x{th} GIF89a+GCT, {len(out)/1024:.0f} KB)"
     LOG.info("%s", note)
     return out, note
+
+
+def normalize_gif_for_lvgl_isolated(
+    raw: bytes,
+    max_dim: int = 240,
+    bg_hex: str = "#000000",
+) -> tuple[bytes, str]:
+    """Normalize GIFs in a short-lived subprocess so Pillow's ~10 MB codecs never stay resident in the daemon."""
+    info = inspect_gif_header(raw)
+    needs_fix = (
+        (info["version"] != "GIF89a")
+        or (not info["has_gct"])
+        or (info["width"] > max_dim)
+        or (info["height"] > max_dim)
+    )
+    if not needs_fix:
+        return raw, ""
+
+    if not HAS_PIL:
+        return normalize_gif_for_lvgl(raw, max_dim=max_dim, bg_hex=bg_hex)
+
+    in_path: Optional[str] = None
+    out_path: Optional[str] = None
+    try:
+        fd_in, in_path = tempfile.mkstemp(prefix="knomi_gif_in_", suffix=".gif")
+        with os.fdopen(fd_in, "wb") as f:
+            f.write(raw)
+        fd_out, out_path = tempfile.mkstemp(prefix="knomi_gif_out_", suffix=".gif")
+        os.close(fd_out)
+
+        host_dir = str(pathlib.Path(__file__).resolve().parent)
+        script = (
+            "import pathlib, sys\n"
+            f"sys.path.insert(0, {host_dir!r})\n"
+            "from knomi_gifs import normalize_gif_for_lvgl\n"
+            "raw = pathlib.Path(sys.argv[1]).read_bytes()\n"
+            "out, note = normalize_gif_for_lvgl(raw, max_dim=int(sys.argv[3]), bg_hex=sys.argv[4])\n"
+            "pathlib.Path(sys.argv[2]).write_bytes(out)\n"
+            "print(note, end='')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, in_path, out_path, str(max_dim), bg_hex],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[-1]
+            raise ValueError(f"GIF conversion failed: {detail}")
+        out_bytes = pathlib.Path(out_path).read_bytes()
+        note = proc.stdout.strip()
+        if note:
+            LOG.info("%s", note)
+        return out_bytes, note
+    finally:
+        for p in (in_path, out_path):
+            if p and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
 
 def extract_gif_bytes(data: bytes, filename: str = "") -> bytes:

@@ -97,7 +97,7 @@ TIOCMBIC = 0x5417
 TIOCM_DTR = 0x002
 TIOCM_RTS = 0x004
 
-IDLE_TX_HZ = 1.0  # 1.0 s period while idle (well under 1.5 s STALE threshold)
+IDLE_TX_HZ = 0.5  # 2.0 s period while idle (safely under 3.0 s STALE threshold)
 
 
 def crc16_ccitt(data: bytes) -> int:
@@ -519,8 +519,9 @@ def merge_klipper_status(cache: dict[str, dict[str, Any]], patch: dict[str, Any]
 class KlipperUDSClient:
     """Non-blocking client for Klipper's 0x03-framed Unix domain socket."""
 
-    def __init__(self, socket_path: Optional[str]) -> None:
+    def __init__(self, socket_path: Optional[str], lite: bool = False) -> None:
         self.configured_path = socket_path
+        self.lite = bool(lite)
         self.active_path: Optional[str] = None
         self.sock: Optional[socket.socket] = None
         self.rx_buf = bytearray()
@@ -734,7 +735,11 @@ class KlipperUDSClient:
                 available = set(result.get("objects", []))
                 self.available_objects = available
                 self.chamber_object, self.chamber_is_heater = detect_chamber_object(available)
-                sub_objects = {k: v for k, v in SUBSCRIPTION_SPEC.items() if k in available}
+                sub_objects = {
+                    k: v
+                    for k, v in SUBSCRIPTION_SPEC.items()
+                    if k in available and not (self.lite and k in ("motion_report", "toolhead"))
+                }
                 if self.chamber_object:
                     sub_objects[self.chamber_object] = (
                         ["temperature", "target"]
@@ -1629,7 +1634,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Auto-discover Linux serial device matching VID:PID when --serial-port is omitted (default: 1a86:7522)",
     )
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate (default: 115200)")
-    parser.add_argument("--hz", type=float, default=4.0, help="Active telemetry frame rate in Hz (default: 4.0)")
+    parser.add_argument("--hz", type=float, default=2.0, help="Active telemetry frame rate in Hz (default: 2.0)")
+    parser.add_argument(
+        "--lite",
+        action="store_true",
+        help="Skip motion_report and toolhead subscriptions to minimize Klipper JSON overhead on low-power hosts",
+    )
     parser.add_argument("--backlight", type=int, default=None, help="Optional AW9364 backlight override (1..16)")
     parser.add_argument("--web-host", default="0.0.0.0", help="Embedded Config Studio bind host (default: 0.0.0.0)")
     parser.add_argument("--web-port", type=int, default=0, help="Enable embedded Config Studio Web UI on this port (e.g. 6969; 0 disables)")
@@ -1709,7 +1719,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _on_signal)
 
-    uds = KlipperUDSClient(args.socket)
+    uds = KlipperUDSClient(args.socket, lite=args.lite)
     ser = None if args.dry_run else NonResettingSerial(args.serial_port, args.serial_vid_pid, args.baud)
     ctrl = BridgeController(uds, ser, allow_control=not args.read_only)
 
@@ -1765,7 +1775,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             if needs_pyser_poll:
                 wait_s = min(0.05, wait_s)
             else:
-                wait_s = min(1.0 if rfds else 0.25, wait_s)
+                wait_s = min(2.0 if rfds else 0.25, wait_s)
 
             rlist: list[int] = []
             if rfds:

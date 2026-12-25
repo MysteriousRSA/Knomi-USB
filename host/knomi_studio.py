@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import logging
 import pathlib
 import re
 import threading
 import urllib.parse
-import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
@@ -28,7 +28,7 @@ from knomi_gifs import (
     KnomiUsbClient,
     extract_gif_bytes,
     list_serial_ports,
-    normalize_gif_for_lvgl,
+    normalize_gif_for_lvgl_isolated,
     normalize_slot_name,
 )
 
@@ -677,6 +677,7 @@ class EmbeddedBridgeBackend:
         self.embedded = True
         self.ctrl = ctrl
         self.presets = preset_store or PresetStore()
+        self._can_flash: Optional[bool] = None
 
     def connect(self, port: str) -> dict[str, Any]:
         return self.snapshot(force=True)
@@ -685,7 +686,10 @@ class EmbeddedBridgeBackend:
         return None
 
     def telemetry(self) -> dict[str, Any]:
-        from knomi_usb_bridge import find_esptool_cmd
+        if self._can_flash is None:
+            from knomi_usb_bridge import find_esptool_cmd
+
+            self._can_flash = bool(find_esptool_cmd())
 
         ser = self.ctrl.ser
         uds = self.ctrl.uds
@@ -696,7 +700,7 @@ class EmbeddedBridgeBackend:
             "heartbeat": self.ctrl.last_heartbeat,
             "upload": dict(self.ctrl.upload_progress),
             "control_enabled": bool(self.ctrl.control_enabled),
-            "can_flash": bool(find_esptool_cmd()),
+            "can_flash": self._can_flash,
             "flashing": bool(getattr(self.ctrl, "is_flashing", False)),
             "capabilities": self.ctrl.get_capabilities(),
             "klipper": {
@@ -1163,7 +1167,7 @@ HTML_PAGE = r"""<!doctype html>
             <option value="paused">Paused</option>
             <option value="complete">Complete</option>
             <option value="error">Shutdown / Error</option>
-            <option value="stale">Stale (&gt;1.5 s)</option>
+            <option value="stale">Stale (&gt;3 s)</option>
             <option value="idle">Idle (Dim / Sleep)</option>
           </select>
         </div>
@@ -1271,7 +1275,7 @@ HTML_PAGE = r"""<!doctype html>
           </div>
 
           <div class="field">
-            <label>Stale Backlight<span class="field-sub">Used when USB telemetry pauses &gt;1.5 s</span></label>
+            <label>Stale Backlight<span class="field-sub">Used when USB telemetry pauses &gt;3 s</span></label>
             <div class="slider-wrap">
               <input type="range" id="rStaleBl" min="1" max="16" value="10" oninput="document.getElementById('lblStaleBl').textContent=this.value+'/16'; onDraftEdit()" />
               <span class="slider-val" id="lblStaleBl">10/16</span>
@@ -2689,6 +2693,9 @@ setInterval(() => {
 </html>
 """
 
+HTML_PAGE_BYTES = HTML_PAGE.encode("utf-8")
+HTML_PAGE_ETAG = f'"{hashlib.sha1(HTML_PAGE_BYTES).hexdigest()[:16]}"'
+
 
 def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
     class StudioHandler(BaseHTTPRequestHandler):
@@ -2714,12 +2721,19 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
             route = parsed.path
 
             if route in ("/", "/index.html"):
-                body = HTML_PAGE.encode("utf-8")
+                if self.headers.get("If-None-Match") == HTML_PAGE_ETAG:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", HTML_PAGE_ETAG)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(HTML_PAGE_BYTES)))
+                self.send_header("ETag", HTML_PAGE_ETAG)
+                self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(HTML_PAGE_BYTES)
                 return
 
             if route == "/api/telemetry":
@@ -2813,7 +2827,7 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                         bg_hex = str(cur_cfg.get("bg") or "#000000")
                     except Exception:
                         pass
-                    gif_bytes, conv_note = normalize_gif_for_lvgl(gif_bytes, max_dim=240, bg_hex=bg_hex)
+                    gif_bytes, conv_note = normalize_gif_for_lvgl_isolated(gif_bytes, max_dim=240, bg_hex=bg_hex)
                     if len(gif_bytes) > 2 * 1024 * 1024:
                         raise ValueError(f"GIF is still too large after optimization ({len(gif_bytes)//1024} KB; max 2048 KB)")
                     res = backend.start_upload_gif(slot, gif_bytes)
@@ -2909,7 +2923,8 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
 def start_embedded_web_server(ctrl: Any, host: str = "0.0.0.0", port: int = 6969) -> ThreadingHTTPServer:
     backend = EmbeddedBridgeBackend(ctrl)
     server = ThreadingHTTPServer((host, port), make_handler_class(backend))
-    t = threading.Thread(target=server.serve_forever, name="knomi-studio-http", daemon=True)
+    server.daemon_threads = True
+    t = threading.Thread(target=lambda: server.serve_forever(poll_interval=5.0), name="knomi-studio-http", daemon=True)
     t.start()
     return server
 
@@ -2935,6 +2950,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"Knomi-USB Config Studio running at {url} (Ctrl+C to stop)")
 
     if not args.no_browser:
+        import webbrowser
+
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
 
     try:

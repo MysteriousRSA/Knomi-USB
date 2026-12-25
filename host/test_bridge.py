@@ -14,6 +14,7 @@ from knomi_usb_bridge import (
     CAP_CHAMBER_HEATER,
     CAP_CONTROL_ENABLED,
     CAP_ZTILT,
+    KlipperUDSClient,
     build_telemetry_payload,
     compute_capabilities,
     crc16_ccitt,
@@ -31,6 +32,7 @@ from knomi_gifs import (
     extract_gif_bytes,
     inspect_gif_header,
     normalize_gif_for_lvgl,
+    normalize_gif_for_lvgl_isolated,
     normalize_slot_name,
     parse_framed_reply,
 )
@@ -387,7 +389,8 @@ class BridgeTests(unittest.TestCase):
 
         bk_dir = pathlib.Path(__file__).resolve().parent / "gif_packs" / "boykisser-dark"
         gifs = sorted(bk_dir.glob("*.gif"))
-        self.assertEqual(len(gifs), 10)
+        self.assertEqual(len(gifs), 9)
+        self.assertFalse((bk_dir / "print_ok.gif").exists())
         for gp in gifs:
             raw = gp.read_bytes()
             info = inspect_gif_header(raw)
@@ -438,6 +441,54 @@ class BridgeTests(unittest.TestCase):
 
         for needle in (">Primary<", ">Secondary<", ">Values<", ">Background<", "Dim Brightness", "sleep_brightness"):
             self.assertIn(needle, HTML_PAGE)
+
+    def test_lite_subscription_omits_motion_and_toolhead(self) -> None:
+        sent: list[tuple[str, object]] = []
+        cli = KlipperUDSClient("/tmp/unused.sock", lite=True)
+        cli._pending[1] = "objects/list"
+        cli._send_request = lambda method, params=None: sent.append((method, params)) or 2  # type: ignore[method-assign]
+        cli._handle_message(
+            {
+                "id": 1,
+                "result": {
+                    "objects": [
+                        "extruder",
+                        "heater_bed",
+                        "print_stats",
+                        "motion_report",
+                        "toolhead",
+                        "webhooks",
+                    ]
+                },
+            }
+        )
+        self.assertEqual(len(sent), 1)
+        method, params = sent[0]
+        self.assertEqual(method, "objects/subscribe")
+        assert isinstance(params, dict)
+        objs = params["objects"]
+        self.assertIn("extruder", objs)
+        self.assertNotIn("motion_report", objs)
+        self.assertNotIn("toolhead", objs)
+
+    def test_isolated_gif_normalization(self) -> None:
+        default_standby = (pathlib.Path(__file__).resolve().parent / "default_gifs" / "standby.gif").read_bytes()
+        out, note = normalize_gif_for_lvgl_isolated(default_standby)
+        self.assertEqual(out, default_standby)
+        self.assertEqual(note, "")
+
+        if HAS_PIL:
+            no_gct_gif = (
+                b"GIF89a\x01\x00\x01\x00\x00\x00\x00"
+                b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x80"
+                b"\x00\x00\x00\xff\xff\xff"
+                b"\x02\x02\x4c\x01\x00\x3b"
+            )
+            conv, cnote = normalize_gif_for_lvgl_isolated(no_gct_gif, max_dim=240, bg_hex="#000000")
+            cinfo = inspect_gif_header(conv)
+            self.assertEqual(cinfo["version"], "GIF89a")
+            self.assertTrue(cinfo["has_gct"])
+            self.assertIn("no global color table", cnote)
 
 
 if __name__ == "__main__":

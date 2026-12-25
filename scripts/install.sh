@@ -16,8 +16,10 @@ WEB_PORT="${KNOMI_WEB_PORT:-6969}"
 WEB_HOST="${KNOMI_WEB_HOST:-0.0.0.0}"
 VID_PID="${KNOMI_VID_PID:-1a86:7522}"
 KLIPPER_SOCKET="${KNOMI_SOCKET:-}"
-TELEM_HZ="${KNOMI_HZ:-4}"
+TELEM_HZ="${KNOMI_HZ:-2}"
 READ_ONLY=0
+LITE_MODE=0
+HEADLESS=0
 UNINSTALL=0
 PURGE=0
 SKIP_APT=0
@@ -33,7 +35,9 @@ Options:
   --host <addr>       Config Studio bind address (default: 0.0.0.0)
   --vid-pid <id>      KNOMI V2 USB VID:PID (default: 1a86:7522)
   --socket <path>     Explicit Klipper Unix socket path (default: auto-detect)
-  --hz <num>          Active telemetry update rate in Hz (default: 4)
+  --hz <num>          Active telemetry update rate in Hz (default: 2)
+  --lite              Skip motion_report/toolhead subscriptions for low-power hosts
+  --headless          Disable embedded Config Studio Web UI (--web-port 0)
   --read-only         Disable touchscreen Klipper G-code control (monitor-only mode)
   --skip-apt          Skip installing optional python3-pil via apt
   --uninstall         Stop, disable, and remove the systemd service
@@ -50,6 +54,8 @@ while [[ $# -gt 0 ]]; do
     --vid-pid)   VID_PID="$2"; shift 2 ;;
     --socket)    KLIPPER_SOCKET="$2"; shift 2 ;;
     --hz)        TELEM_HZ="$2"; shift 2 ;;
+    --lite)      LITE_MODE=1; shift ;;
+    --headless)  HEADLESS=1; WEB_PORT=0; shift ;;
     --read-only) READ_ONLY=1; shift ;;
     --skip-apt)  SKIP_APT=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -85,7 +91,11 @@ fi
 echo "==> Knomi-USB Installer"
 echo "    User:        ${RUN_USER}"
 echo "    Install dir: ${INSTALL_DIR}"
-echo "    Web UI:      http://$(hostname -f 2>/dev/null || hostname):${WEB_PORT}"
+if [[ "$WEB_PORT" -gt 0 ]]; then
+  echo "    Web UI:      http://$(hostname -f 2>/dev/null || hostname):${WEB_PORT}"
+else
+  echo "    Web UI:      disabled (headless)"
+fi
 echo "    USB VID:PID: ${VID_PID}"
 echo "    Rate:        ${TELEM_HZ} Hz"
 if [[ -n "$KLIPPER_SOCKET" ]]; then
@@ -178,6 +188,9 @@ if [[ -n "$KLIPPER_SOCKET" ]]; then
 fi
 if [[ "$READ_ONLY" -eq 1 ]]; then
   EXTRA_FLAGS="${EXTRA_FLAGS} --read-only"
+fi
+if [[ "$LITE_MODE" -eq 1 ]]; then
+  EXTRA_FLAGS="${EXTRA_FLAGS} --lite"
 fi
 
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}"

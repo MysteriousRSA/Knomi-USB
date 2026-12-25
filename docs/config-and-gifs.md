@@ -83,7 +83,7 @@ Knomi-USB ships with two packs under `host/`:
 | Pack | Directory | Slots | Size | Notes |
 |---|---|---|---|---|
 | **Stealth Visor (Default)** | `host/default_gifs/` | 5 | `108.8 KB` | Original lightweight MIT Stealth Visor expressions matching the AB-1 UI |
-| **Boykisser Dark** *(optional)* | `host/gif_packs/boykisser-dark/` | 10 | `608.3 KB` | Stylized dark-mode neon-ink pack with thematic state rings |
+| **Boykisser Dark** *(optional)* | `host/gif_packs/boykisser-dark/` | 9 | `547.6 KB` | Stylized dark-mode neon-ink pack with thematic state rings |
 
 ### Creating a Custom GIF Pack
 

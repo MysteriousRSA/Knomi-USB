@@ -29,7 +29,7 @@ Wired USB-C telemetry display, touchscreen controller, and browser **Stealth Stu
   - **Display:** Backlight, Stale level, Idle Timeout + **Dim vs. Sleep**, Rotation, GIF toggles, and PLA/PETG/ABS presets
   - **GIFs:** `6.875 MB` LittleFS + `8 MB` OPI PSRAM manager with auto-optimizing `.gif` / `.c` uploads, **Restore Defaults**, and selectable **GIF Packs** (lightweight **Stealth Visor** default + optional **Boykisser Dark** pack)
   - **System:** Klipper bridge status, Touch Printer Control toggle, browser **`.bin` Firmware Updater**, Reboot / Hard Reset (RTS) / Factory Reset, and `_KNOMI_STATUS` macro helper
-- **Print-Safe & Reliable 24/7:** Non-resetting serial open (`DTR=False`, `RTS=False`, `-hupcl`), `10 s` hardware watchdog, in-RAM GIF slot cache, `>1.5 s` explicit `STALE` indicator with instant recovery, and adaptive `1.25 Hz` idle / `4 Hz` active link pacing.
+- **Print-Safe & Reliable 24/7:** Non-resetting serial open (`DTR=False`, `RTS=False`, `-hupcl`), `10 s` hardware watchdog, in-RAM GIF slot cache, `>3 s` explicit `STALE` indicator with instant recovery, and adaptive `0.5 Hz` idle / `2 Hz` active link pacing (configurable with `--hz` and `--lite`).
 
 ---
 
@@ -83,7 +83,9 @@ Re-run `bash scripts/install.sh` anytime to update host files & GIF packs and re
 | `--host <addr>` | `0.0.0.0` | Web UI bind address |
 | `--vid-pid <id>` | `1a86:7522` | KNOMI V2 USB `CH340K` VID:PID (avoids touching other `1a86:7523` devices) |
 | `--socket <path>` | *(auto-detect)* | Explicit Klipper Unix socket path |
-| `--hz <num>` | `4` | Active telemetry update rate (Hz) |
+| `--hz <num>` | `2` | Active telemetry update rate (Hz) |
+| `--lite` | *(off)* | Skip `motion_report` & `toolhead` subscriptions for ultra-low-power hosts |
+| `--headless` | *(off)* | Disable embedded Config Studio Web UI (`--web-port 0`) for minimal RAM |
 | `--read-only` | *(control enabled)* | Monitor-only mode (disables touchscreen Klipper G-code control) |
 | `--skip-apt` | — | Skip optional `python3-pil` install |
 | `--uninstall` | — | Stop, disable, and remove `knomi-usb.service` (add `--purge` to delete `--dir`) |

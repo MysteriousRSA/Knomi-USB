@@ -11,7 +11,7 @@ WorkingDirectory=/home/riccorbypro/knomi-usb
 ExecStart=/usr/bin/python3 /home/riccorbypro/knomi-usb/knomi_usb_bridge.py \
     --socket /home/riccorbypro/printer_data/comms/klippy.sock \
     --serial-vid-pid 1a86:7522 \
-    --hz 4 \
+    --hz 2 \
     --web-host 0.0.0.0 \
     --web-port 6969
 Restart=always

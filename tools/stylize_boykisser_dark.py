@@ -36,7 +36,6 @@ SLOT_SPECS: list[tuple[str, str, tuple[int, int, int], str, float, int]] = [
     ("gif_print/gif_print.gif",     "printing",       (0xFB, 0x0E, 0x2A), "printing",0.76, 118),
     ("gif_printed/gif_printed.gif", "printed",        (0x22, 0xC5, 0x5E), "printed", 0.76, 118),
     ("gif_welcome.gif",             "paused",         (0xF5, 0x9E, 0x0B), "paused",  0.76, 118),
-    ("gif_print_ok.gif",            "print_ok",       (0x22, 0xC5, 0x5E), "printok", 0.79, 118),
 ]
 
 
@@ -91,7 +90,7 @@ def draw_thematic_overlay(
     d.ellipse([7, 7, 232, 232], outline=(*ring_col, 255), width=5)
 
     # Subtle inner perimeter dial ticks (kept clean on R=97..103)
-    if kind in ("standby", "pulse", "probing", "qgling", "printed", "paused", "printok"):
+    if kind in ("standby", "pulse", "probing", "qgling", "printing", "printed", "paused"):
         for i in range(0, 60, 2):
             ang = math.radians(i * 6 - 90)
             major = (i % 5 == 0)
@@ -114,11 +113,6 @@ def draw_thematic_overlay(
             by = 120 + sy * (66 - int(round(3 * math.sin(phase * 2))))
             d.line([(bx, by), (bx - sx * bl, by)], fill=c, width=2)
             d.line([(bx, by), (bx, by - sy * bl)], fill=c, width=2)
-    elif kind == "printing":
-        # Bright rotating arc highlight over dark-slate ring
-        d.ellipse([7, 7, 232, 232], outline=(38, 46, 61, 255), width=5)
-        start_deg = int((frame_idx * 360) / max(1, total_frames)) - 90
-        d.arc([7, 7, 232, 232], start=start_deg, end=start_deg + 145, fill=(*accent, 255), width=5)
     elif kind == "heating":
         # Subtle warm rising ember sparks inside left/right lower rim
         embers = [(48, 178), (62, 192), (178, 190), (192, 175), (76, 165), (164, 166)]

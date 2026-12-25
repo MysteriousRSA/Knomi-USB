@@ -98,7 +98,7 @@ All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,
 Emitted once per second by the firmware (read-only diagnostic heartbeat; safe to ignore if the host only writes):
 
 ```text
-@K1R,{"fw":"0.9.8","seq":42,"ok":42,"bad":0,"stale":0,"cr":1}*XXXX\n
+@K1R,{"fw":"0.9.10","seq":42,"ok":42,"bad":0,"stale":0,"cr":1}*XXXX\n
 ```
 
 | Field | Type | Meaning |
@@ -115,8 +115,8 @@ Emitted once per second by the firmware (read-only diagnostic heartbeat; safe to
 ## Stale-Data & Recovery Semantics
 
 - **Before first valid frame:** Display shows **`NO LINK`** and placeholder values (`--`), waiting passively on `UART0`.
-- **Freshness threshold:** `1500 ms` (`1.5 s`).
-- **When `millis() - last_valid_rx_ms > 1500`:**
+- **Freshness threshold:** `3000 ms` (`3.0 s`).
+- **When `millis() - last_valid_rx_ms > 3000`:**
   - Display enters **`STALE`** mode immediately, dims telemetry values to signal outdated readings, and shows the elapsed link age (`STALE 2s`, `STALE 12s`, etc.).
   - Backlight dims gently (level `10/16`) while keeping values legible.
 - **Recovery:** The very first CRC-valid `@K1,` frame immediately clears `STALE` / `NO LINK`, restores full brightness (`16/16` or `bl`), and resumes live rendering.

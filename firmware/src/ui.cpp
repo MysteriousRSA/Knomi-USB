@@ -237,12 +237,20 @@ void set_bar_if_changed(lv_obj_t *bar, int32_t val) {
     lv_bar_set_value(bar, val, LV_ANIM_OFF);
 }
 
+void pause_gif_widget() {
+    if (g_gif_obj) {
+        lv_obj_del(g_gif_obj);
+        g_gif_obj = nullptr;
+    }
+    g_active_gif[0] = '\0';
+}
+
 void refresh_page_visibility() {
     set_hidden(g_page0, g_page != 0);
     set_hidden(g_page5, g_page != 5);
 
     if (g_page != 0) {
-        ui_stop_gif();
+        pause_gif_widget();
     }
     ui_menu_show_page(g_page, g_last_state, g_last_cfg);
 
@@ -1151,7 +1159,7 @@ bool ui_has_overlay() {
 }
 
 void ui_open_print_overlay(const TelemetryState &state, const DeviceConfig &cfg) {
-    ui_stop_gif();
+    pause_gif_widget();
     ui_menu_open_print_overlay(state, cfg);
 }
 

@@ -24,7 +24,7 @@ constexpr uint8_t GESTURE_LEFT  = 0x03;
 constexpr uint8_t GESTURE_RIGHT = 0x04;
 constexpr uint8_t GESTURE_CLICK = 0x05;
 
-constexpr uint32_t DEBOUNCE_MS = 160;
+constexpr uint32_t DEBOUNCE_MS = 220;
 constexpr int16_t  SWIPE_MIN_PX = 20;
 
 volatile bool g_irq_flag = false;
@@ -198,12 +198,14 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
     }
     g_suppress_until = 0;
 
-    if (g_touch_down && (now_ms - g_last_touch_ms) > 70) {
+    if (!g_irq_flag && g_touch_down && (now_ms - g_last_touch_ms) > 180) {
         const bool already_fired = g_swipe_fired;
         g_touch_down = false;
         g_swipe_fired = false;
         g_lv_pressed = false;
-        if (!already_fired && (now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
+        if (already_fired) {
+            g_last_action_ms = now_ms;
+        } else if ((now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
             g_last_action_ms = now_ms;
             return map_delta_to_action(g_last_x - g_start_x, g_last_y - g_start_y);
         }
@@ -270,10 +272,15 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
         g_touch_down = false;
         g_swipe_fired = false;
         g_lv_pressed = false;
-        if (!already_fired && (now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
+        if (already_fired) {
+            g_last_action_ms = now_ms;
+            return TouchAction::None;
+        }
+        if ((now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
             g_last_action_ms = now_ms;
             return map_delta_to_action(g_last_x - g_start_x, g_last_y - g_start_y);
         }
+        return TouchAction::None;
     } else {
         g_lv_pressed = false;
         g_swipe_fired = false;

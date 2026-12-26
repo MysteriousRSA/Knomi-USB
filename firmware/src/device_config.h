@@ -25,6 +25,7 @@ struct DeviceConfig {
     uint16_t abs_bed;          // Configurable ABS bed preset (°C, default 105)
     uint8_t  sleep_min;        // Idle backlight timeout in minutes (0 = disabled)
     uint8_t  sleep_brightness; // Idle brightness: 0 = backlight off (sleep), 1..15 = dimmed
+    uint16_t complete_sec;     // Seconds to show completed animation before idle (0 = until cleared)
 };
 
 void device_config_defaults(DeviceConfig &cfg);

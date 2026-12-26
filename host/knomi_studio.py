@@ -111,6 +111,7 @@ PRESET_KEYS = (
     "print_gif",
     "sleep_min",
     "sleep_brightness",
+    "complete_sec",
 )
 
 BUILTIN_PRESETS: list[dict[str, Any]] = [
@@ -297,6 +298,8 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
         out["sleep_min"] = max(0, min(120, int(raw["sleep_min"])))
     if "sleep_brightness" in raw:
         out["sleep_brightness"] = max(0, min(15, int(raw["sleep_brightness"])))
+    if "complete_sec" in raw:
+        out["complete_sec"] = max(0, min(7200, int(raw["complete_sec"])))
     for bool_key in ("use_gifs", "gif_temps", "print_gif"):
         if bool_key in raw:
             out[bool_key] = bool(raw[bool_key])
@@ -1351,6 +1354,21 @@ HTML_PAGE = r"""<!doctype html>
             <label>Use printing.gif over 360° gauge<span class="field-sub">Show custom printing animation during active jobs</span></label>
             <label class="switch"><input type="checkbox" id="chkPrintGif" onchange="onDraftEdit()" /><span></span></label>
           </div>
+
+          <div class="field">
+            <label>Completed Animation Time<span class="field-sub">How long to show completed state before returning to idle</span></label>
+            <select id="selCompleteSec" onchange="onDraftEdit()">
+              <option value="0">Until cleared (Always)</option>
+              <option value="30">30 seconds</option>
+              <option value="60">1 minute</option>
+              <option value="120">2 minutes</option>
+              <option value="300">5 minutes</option>
+              <option value="600">10 minutes</option>
+              <option value="900">15 minutes</option>
+              <option value="1800">30 minutes</option>
+              <option value="3600">60 minutes</option>
+            </select>
+          </div>
         </div>
 
         <div class="card">
@@ -1607,6 +1625,7 @@ function getDraft() {
     default_page: Number(document.getElementById('selPage').value),
     sleep_min: Number(document.getElementById('selSleep').value || 0),
     sleep_brightness: idleMode === 'dim' ? Number(document.getElementById('rDimBl').value || 2) : 0,
+    complete_sec: Number(document.getElementById('selCompleteSec').value || 0),
     use_gifs: document.getElementById('chkUseGifs').checked,
     gif_temps: document.getElementById('chkGifTemps').checked,
     print_gif: document.getElementById('chkPrintGif').checked,
@@ -1662,6 +1681,16 @@ function applyConfigToForm(c, markDirty = false) {
   if (c.use_gifs !== undefined) document.getElementById('chkUseGifs').checked = !!c.use_gifs;
   if (c.gif_temps !== undefined) document.getElementById('chkGifTemps').checked = !!c.gif_temps;
   if (c.print_gif !== undefined) document.getElementById('chkPrintGif').checked = !!c.print_gif;
+  if (c.complete_sec !== undefined) {
+    const csel = document.getElementById('selCompleteSec');
+    const cv = String(c.complete_sec);
+    if (!Array.from(csel.options).some(o => o.value === cv)) {
+      const o = document.createElement('option');
+      o.value = cv; o.textContent = `${cv} seconds`;
+      csel.appendChild(o);
+    }
+    csel.value = cv;
+  }
   if (c.presets) {
     if (c.presets.pla && c.presets.pla.length >= 2) {
       document.getElementById('prePlaNoz').value = c.presets.pla[0];

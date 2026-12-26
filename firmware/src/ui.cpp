@@ -128,8 +128,10 @@ lv_obj_t *g_p2_bottom    = nullptr;
 // --- Global Action Toast Overlay ---
 lv_obj_t *g_toast_bg     = nullptr;
 lv_obj_t *g_toast_lbl    = nullptr;
-uint32_t  g_toast_until  = 0;
-uint8_t   g_gif_arc_mode = 0;  // 0=none, 1=printing, 2=heat_nozzle, 3=heat_bed
+uint32_t  g_toast_until       = 0;
+uint8_t   g_gif_arc_mode      = 0;  // 0=none, 1=printing, 2=heat_nozzle, 3=heat_bed
+bool      g_was_complete      = false;
+uint32_t  g_complete_since_ms = 0;
 
 bool is_light_hex(uint32_t hex) {
     const uint32_t r = (hex >> 16) & 0xFFU;
@@ -293,7 +295,14 @@ bool is_heating_bed(const TelemetryState &s) {
     return s.bed_target >= 35.0f && (s.bed_target - s.bed_temp) > 3.0f;
 }
 
-const char *resolve_gif_slot(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale) {
+bool is_complete_display_active(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms) {
+    if (strcmp(state.print_state, "complete") != 0) return false;
+    if (cfg.complete_sec == 0) return true;
+    if (!g_was_complete) return true;
+    return (now_ms - g_complete_since_ms) < (static_cast<uint32_t>(cfg.complete_sec) * 1000UL);
+}
+
+const char *resolve_gif_slot(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale, uint32_t now_ms) {
     if (!cfg.use_gifs || !gif_manager_ready() || gif_manager_is_uploading()) {
         return nullptr;
     }
@@ -337,7 +346,7 @@ const char *resolve_gif_slot(const TelemetryState &state, const DeviceConfig &cf
     if (strcmp(state.print_state, "paused") == 0) {
         return gif_manager_has_slot("paused") ? "paused" : nullptr;
     }
-    if (strcmp(state.print_state, "complete") == 0) {
+    if (is_complete_display_active(state, cfg, now_ms)) {
         if (gif_manager_has_slot("printed"))  return "printed";
         if (gif_manager_has_slot("print_ok")) return "print_ok";
         return nullptr;
@@ -374,10 +383,10 @@ bool ensure_gif_playing(const char *slot) {
     return true;
 }
 
-AutoView select_auto_view(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale, const char *&out_gif_slot) {
+AutoView select_auto_view(const TelemetryState &state, const DeviceConfig &cfg, bool is_stale, uint32_t now_ms, const char *&out_gif_slot) {
     out_gif_slot = nullptr;
     if (gif_manager_is_uploading()) return AutoView::Uploading;
-    out_gif_slot = resolve_gif_slot(state, cfg, is_stale);
+    out_gif_slot = resolve_gif_slot(state, cfg, is_stale, now_ms);
     if (out_gif_slot != nullptr) return AutoView::Gif;
     if (!state.has_data || is_stale) return AutoView::Face;
     if (strcmp(state.klipper_state, "shutdown") == 0 ||
@@ -589,7 +598,7 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
     static AutoView s_last_view = AutoView::Face;
     char buf[44];
     const char *gif_slot = nullptr;
-    AutoView view = select_auto_view(state, cfg, is_stale, gif_slot);
+    AutoView view = select_auto_view(state, cfg, is_stale, now_ms, gif_slot);
 
     if (view == AutoView::Gif && gif_slot != nullptr) {
         if (!ensure_gif_playing(gif_slot)) {
@@ -801,7 +810,7 @@ void update_page0(const TelemetryState &state, const DeviceConfig &cfg, uint32_t
                           strcmp(state.klipper_state, "error") == 0 ||
                           strcmp(state.print_state, "error") == 0 ||
                           strcmp(state.print_state, "offline") == 0));
-    const bool is_done    = (!is_stale && state.has_data && strcmp(state.print_state, "complete") == 0);
+    const bool is_done    = (!is_stale && state.has_data && is_complete_display_active(state, cfg, now_ms));
     const bool is_paused  = (!is_stale && state.has_data && strcmp(state.print_state, "paused") == 0);
     const bool is_homing  = (!is_stale && state.has_data &&
                              (strcmp(state.activity, "homing") == 0 || strcmp(state.klipper_state, "startup") == 0));
@@ -1244,6 +1253,16 @@ uint8_t ui_get_page() {
 void ui_update(const TelemetryState &state, const DeviceConfig &cfg, uint32_t now_ms, bool is_stale) {
     g_last_state = state;
     g_last_cfg = cfg;
+    const bool raw_complete = (!is_stale && state.has_data && strcmp(state.print_state, "complete") == 0);
+    if (raw_complete) {
+        if (!g_was_complete) {
+            g_was_complete = true;
+            g_complete_since_ms = now_ms;
+        }
+    } else if (state.has_data && !is_stale) {
+        g_was_complete = false;
+        g_complete_since_ms = 0;
+    }
     if (g_toast_bg && g_toast_until != 0 && static_cast<int32_t>(now_ms - g_toast_until) >= 0) {
         lv_obj_add_flag(g_toast_bg, LV_OBJ_FLAG_HIDDEN);
         g_toast_until = 0;

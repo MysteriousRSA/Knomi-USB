@@ -445,8 +445,13 @@ class BridgeTests(unittest.TestCase):
         decoded = decode_share_payload(code)
         self.assertEqual(decoded["config"]["sleep_brightness"], 3)
 
-        for needle in (">Primary<", ">Secondary<", ">Values<", ">Background<", "Dim Brightness", "sleep_brightness"):
+        for needle in (">Primary<", ">Secondary<", ">Values<", ">Background<", "Dim Brightness", "sleep_brightness", "selCompleteSec", "complete_sec"):
             self.assertIn(needle, HTML_PAGE)
+
+        cs = sanitize_preset_config({"complete_sec": 99999})
+        self.assertEqual(cs["complete_sec"], 7200)
+        cs_code = encode_share_code("Complete Timeout", {"accent": "#C02F30", "complete_sec": 300})
+        self.assertEqual(decode_share_payload(cs_code)["config"]["complete_sec"], 300)
 
     def test_lite_subscription_omits_motion_and_toolhead(self) -> None:
         sent: list[tuple[str, object]] = []

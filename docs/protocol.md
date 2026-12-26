@@ -76,8 +76,8 @@ Sent at `4–10 Hz` while the host service is running (recommended default: `4 H
 All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,<json>*<CRC16>\n`, max 640 bytes):
 
 - **Device Config (`@K1C,` → `@K1CR,`):**
-  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`, `gif_temps`, `sleep_min`, `sleep_brightness`, `presets`)
-  - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately. Also accepts color aliases `primary` (`accent`) and `secondary` (`bed`). `sleep_brightness` is `0` (backlight off / sleep) or `1–15` (dimmed backlight when idle).
+  - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`, `gif_temps`, `sleep_min`, `sleep_brightness`, `complete_sec`, `presets`)
+  - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately. Also accepts color aliases `primary` (`accent`) and `secondary` (`bed`). `sleep_brightness` is `0` (backlight off / sleep) or `1–15` (dimmed backlight when idle). `complete_sec` is `0` (show completed state until cleared) or `1–7200` (seconds before returning to idle/standby).
   - `{"op":"reset"}` — restores default settings without removing GIFs
   - `{"op":"reboot"}` — flushes ACK and performs a clean `ESP.restart()`
   - `{"op":"factory_reset"}` — removes `/gifs/*` and `/config.json`, restores defaults, and reboots

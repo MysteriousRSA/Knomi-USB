@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-#define KNOMI_FW_VERSION "0.9.13"
+#define KNOMI_FW_VERSION "0.9.14"
 #define KNOMI_STALE_TIMEOUT_MS 3000U
 #define KNOMI_MAX_FRAME_LEN 1536U
 

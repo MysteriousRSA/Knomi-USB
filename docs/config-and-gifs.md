@@ -29,7 +29,7 @@ Open `http://<your-printer>.local:6969` in any browser on your LAN:
 - **Display Tab:**
   - **Backlight & Idle Power:** Live & Stale backlight sliders (`1–16`), **Idle Timeout** (`Off`, `1m`, `5m`, `10m`, `15m`, `30m`, `60m`), **Idle Mode** (`Sleep (Off)` vs. `Dim`), and **Dim Brightness** (`1–15 / 16`).
     - *Tip:* On the physical KNOMI **Settings** page, **long-press** the `SLP`/`DIM` pill to toggle between Sleep and Dim directly on the touchscreen! In **Dim** mode, swiping both wakes and navigates in one motion.
-  - **Orientation & GIF Playback:** `0° / 90° / 180° / 270°` rotation pills, Default Boot Page, and GIF overlay toggles.
+  - **Orientation & GIF Playback:** `0° / 90° / 180° / 270°` rotation pills, Default Boot Page, GIF overlay toggles, and **Completed Animation Time** (`Until cleared` or `30 s`–`60 m` before returning to idle/standby).
   - **Touch Preheat Presets:** Configurable PLA, PETG, and ABS Nozzle/Bed targets (°C).
 - **GIFs Tab:**
   - LittleFS & PSRAM usage meter, **Restore Defaults** button, **GIF Packs** selector (`Preview` + `Install Pack`), and per-slot `Upload` / `Del` grid.

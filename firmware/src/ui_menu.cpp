@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "display_rotation.h"
 #include "gif_manager.h"
 #include "ui_assets.h"
 
@@ -827,7 +828,7 @@ void refresh_p4_settings() {
         lv_obj_set_style_text_color(g_set_bl_val, g_col_text, 0);
     }
     if (g_set_lbl_rot) {
-        snprintf(buf, sizeof(buf), "ROT %u\xC2\xB0", static_cast<unsigned>((c.rotation & 3U) * 90U));
+        snprintf(buf, sizeof(buf), "ROT %u\xC2\xB0", rotation_degrees(c.rotation));
         lv_label_set_text(g_set_lbl_rot, buf);
     }
     if (g_set_lbl_gif) lv_label_set_text(g_set_lbl_gif, c.use_gifs ? "GIF ON" : "GIF OFF");
@@ -1036,7 +1037,7 @@ void on_set_bl(lv_event_t *e) {
 
 void on_set_rot(lv_event_t *) {
     if (!btn_debounce() || !g_cfg_ptr) return;
-    g_cfg_ptr->rotation = static_cast<uint8_t>((g_cfg_ptr->rotation + 1U) % 4U);
+    g_cfg_ptr->rotation = next_display_rotation(g_cfg_ptr->rotation);
     notify_cfg_changed(false);
     refresh_p4_settings();
 }

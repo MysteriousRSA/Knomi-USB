@@ -37,8 +37,7 @@ char g_cmd_reply[1152];
 
 void apply_hardware_config(bool is_stale) {
     if (g_cfg.rotation != g_applied_rotation) {
-        display_set_rotation(g_cfg.rotation);
-        touch_hal_set_rotation(g_cfg.rotation);
+        touch_hal_set_rotation(display_set_rotation(g_cfg.rotation));
         g_applied_rotation = g_cfg.rotation;
     }
     const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
@@ -100,12 +99,12 @@ void setup() {
     device_config_load(g_cfg);
 
     display_hal_init();
-    display_set_rotation(g_cfg.rotation);
+    const uint8_t rotation = display_set_rotation(g_cfg.rotation);
     g_applied_rotation = g_cfg.rotation;
     display_set_backlight(static_cast<int8_t>(g_cfg.stale_brightness));
 
     touch_hal_init();
-    touch_hal_set_rotation(g_cfg.rotation);
+    touch_hal_set_rotation(rotation);
     ui_init(&g_cfg);
     ui_set_action_callback(on_ui_action);
     ui_set_config_callback(on_ui_config_changed);

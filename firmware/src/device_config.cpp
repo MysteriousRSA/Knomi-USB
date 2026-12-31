@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "display_rotation.h"
 #include "gif_manager.h"
 #include "protocol.h"
 
@@ -104,7 +105,7 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
     if (obj.containsKey("rotation")) {
         int v = obj["rotation"].as<int>();
         if (v < 0) v = 0;
-        cfg.rotation = static_cast<uint8_t>(v % 4);
+        cfg.rotation = static_cast<uint8_t>(v % DISPLAY_ROTATION_COUNT);
     }
     if (obj.containsKey("default_page")) {
         int v = obj["default_page"].as<int>();

@@ -498,7 +498,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_cs.add_argument("--bg", default=None, help="Hex background color (e.g. #000000)")
     p_cs.add_argument("--brightness", type=int, default=None)
     p_cs.add_argument("--stale-brightness", type=int, default=None)
-    p_cs.add_argument("--rotation", type=int, choices=[0, 1, 2, 3], default=None)
+    p_cs.add_argument("--rotation", type=int, choices=range(8), default=None,
+                      help="Rotation ID. 0–3 select 0°, 90°, 180°, 270°; 4–7 add 45° to each.")
     p_cs.add_argument("--default-page", type=int, choices=[0, 1, 2], default=None)
     p_cs.add_argument("--use-gifs", choices=["true", "false"], default=None)
     p_cs.add_argument("--print-gif", choices=["true", "false"], default=None)

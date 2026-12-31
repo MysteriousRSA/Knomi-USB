@@ -77,6 +77,7 @@ All management frames share the exact same CRC-16/CCITT-FALSE framing (`@PREFIX,
 
 - **Device Config (`@K1C,` → `@K1CR,`):**
   - `{"op":"get"}` — returns persisted `/config.json` (`accent`, `value`, `bed`, `bg`, `brightness`, `stale_brightness`, `rotation`, `default_page`, `use_gifs`, `print_gif`, `gif_temps`, `sleep_min`, `sleep_brightness`, `complete_sec`, `presets`)
+  - `rotation` IDs `0`, `1`, `2`, `3` correspond to 0°, 90°, 180°, 270°. IDs `4`, `5`, `6`, `7` correspond to 45°, 135°, 225°, 315°.
   - `{"op":"set",...}` — updates, saves to LittleFS, and applies live immediately. Also accepts color aliases `primary` (`accent`) and `secondary` (`bed`). `sleep_brightness` is `0` (backlight off / sleep) or `1–15` (dimmed backlight when idle). `complete_sec` is `0` (show completed state until cleared) or `1–7200` (seconds before returning to idle/standby).
   - `{"op":"reset"}` — restores default settings without removing GIFs
   - `{"op":"reboot"}` — flushes ACK and performs a clean `ESP.restart()`

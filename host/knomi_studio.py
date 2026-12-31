@@ -291,7 +291,7 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
     if "stale_brightness" in raw:
         out["stale_brightness"] = max(1, min(16, int(raw["stale_brightness"])))
     if "rotation" in raw:
-        out["rotation"] = int(raw["rotation"]) % 4
+        out["rotation"] = max(0, int(raw["rotation"])) % 8
     if "default_page" in raw:
         out["default_page"] = max(0, min(5, int(raw["default_page"])))
     if "sleep_min" in raw:
@@ -1319,13 +1319,17 @@ HTML_PAGE = r"""<!doctype html>
           <div class="sec-title"><span>Orientation &amp; GIF Playback</span></div>
 
           <div class="field">
-            <label>Screen Rotation</label>
-            <div class="seg neutral compact" id="rotSeg">
-              <button type="button" id="btnRot0" class="active" onclick="setRotation(0)">0°</button>
-              <button type="button" id="btnRot1" onclick="setRotation(1)">90°</button>
-              <button type="button" id="btnRot2" onclick="setRotation(2)">180°</button>
-              <button type="button" id="btnRot3" onclick="setRotation(3)">270°</button>
-            </div>
+            <label for="selRotation">Screen Rotation</label>
+            <select id="selRotation" onchange="setRotation(this.value)">
+              <option value="0">0°</option>
+              <option value="4">45°</option>
+              <option value="1">90°</option>
+              <option value="5">135°</option>
+              <option value="2">180°</option>
+              <option value="6">225°</option>
+              <option value="3">270°</option>
+              <option value="7">315°</option>
+            </select>
           </div>
 
           <div class="field">
@@ -1494,7 +1498,6 @@ let pendingSlot = null;
 let dirty = false;
 let simPage = 0;
 let idleMode = 'sleep';
-let rotationVal = 0;
 let localGifUrl = null;
 let installedGifs = {};
 let allPresets = [];
@@ -1604,11 +1607,7 @@ function setIdleMode(mode, markDirty = true) {
 }
 
 function setRotation(rot, markDirty = true) {
-  rotationVal = ((Number(rot) || 0) % 4 + 4) % 4;
-  for (let i = 0; i < 4; i++) {
-    const b = document.getElementById('btnRot' + i);
-    if (b) b.classList.toggle('active', i === rotationVal);
-  }
+  document.getElementById('selRotation').value = String(Math.max(0, Math.trunc(Number(rot) || 0)) % 8);
   if (markDirty) onDraftEdit();
   else drawSimulator();
 }
@@ -1621,7 +1620,7 @@ function getDraft() {
     bg: document.getElementById('cBg').value.toUpperCase(),
     brightness: Number(document.getElementById('rBl').value),
     stale_brightness: Number(document.getElementById('rStaleBl').value),
-    rotation: rotationVal,
+    rotation: Number(document.getElementById('selRotation').value),
     default_page: Number(document.getElementById('selPage').value),
     sleep_min: Number(document.getElementById('selSleep').value || 0),
     sleep_brightness: idleMode === 'dim' ? Number(document.getElementById('rDimBl').value || 2) : 0,
@@ -1760,7 +1759,7 @@ function drawSimulator() {
   const ctx = canvas.getContext('2d');
   const now = performance.now();
 
-  const deg = cfg.rotation * 90;
+  const deg = (cfg.rotation % 4) * 90 + (cfg.rotation >= 4 ? 45 : 0);
   canvas.style.transform = `rotate(${deg}deg)`;
   const gifImg = document.getElementById('gifPreviewImg');
   gifImg.style.transform = `rotate(${deg}deg)`;
@@ -2078,7 +2077,7 @@ function drawSimulator() {
     drawRoundRect(161, 58, 34, 28, 14, cardBg, divider, 1);
     drawText('+', 178, 72, 16, txtCol, 700);
     drawRoundRect(44, 95, 72, 30, 15, cardBg, divider, 1);
-    drawText(`ROT ${cfg.rotation*90}°`, 80, 110, 11, txtCol, 600);
+    drawText(`ROT ${deg}°`, 80, 110, 11, txtCol, 600);
     drawRoundRect(124, 95, 72, 30, 15, cardBg, divider, 1);
     drawText(cfg.use_gifs ? 'GIF ON' : 'GIF OFF', 160, 110, 11, txtCol, 600);
     drawRoundRect(44, 133, 72, 30, 15, cardBg, divider, 1);

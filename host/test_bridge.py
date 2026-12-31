@@ -179,7 +179,7 @@ class BridgeTests(unittest.TestCase):
             "bg": "#000000",
             "brightness": 12,
             "stale_brightness": 6,
-            "rotation": 2,
+            "rotation": 6,
             "default_page": 1,
             "use_gifs": True,
             "gif_temps": False,
@@ -190,13 +190,14 @@ class BridgeTests(unittest.TestCase):
         decoded = decode_share_payload(f"http://kevin.local:6969/?preset={code}")
         self.assertEqual(decoded["name"], "Neon Bench")
         self.assertEqual(decoded["config"]["accent"], "#06B6D4")
-        self.assertEqual(decoded["config"]["rotation"], 2)
+        self.assertEqual(decoded["config"]["rotation"], 6)
         self.assertFalse(decoded["config"]["gif_temps"])
 
         with tempfile.TemporaryDirectory() as td:
             store = PresetStore(pathlib.Path(td) / "presets.json")
             saved = store.save("Neon Bench", cfg)
             self.assertFalse(saved["builtin"])
+            self.assertEqual(saved["config"]["rotation"], 6)
             names = [p["name"] for p in store.list_all()]
             self.assertIn("Neon Bench", names)
             self.assertTrue(store.delete(saved["id"]))

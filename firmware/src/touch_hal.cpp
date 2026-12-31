@@ -5,6 +5,7 @@
 #include <lvgl.h>
 #include <stdlib.h>
 
+#include "display_rotation.h"
 #include "pinout_knomi_v2.h"
 
 namespace {
@@ -79,22 +80,32 @@ void map_point_rotated(int16_t x, int16_t y, int16_t &sx, int16_t &sy) {
     if (x > 239) x = 239;
     if (y < 0) y = 0;
     if (y > 239) y = 239;
-    switch (g_rotation & 3U) {
+    switch (quarter_turns(g_rotation)) {
         case 0: sx = x;       sy = y;       break;
         case 1: sx = y;       sy = 239 - x; break;
         case 2: sx = 239 - x; sy = 239 - y; break;
         case 3: sx = 239 - y; sy = x;       break;
+    }
+    if (needs_diagonal_rotation(g_rotation)) {
+        inverse_diagonal_point(sx, sy, 240, sx, sy);
+        sx = constrain(sx, 0, 239);
+        sy = constrain(sy, 0, 239);
     }
 }
 
 TouchAction map_delta_to_action(int16_t dx, int16_t dy) {
     int16_t sdx = dx;
     int16_t sdy = dy;
-    switch (g_rotation & 3U) {
+    switch (quarter_turns(g_rotation)) {
         case 0: sdx =  dx; sdy =  dy; break;
         case 1: sdx =  dy; sdy = -dx; break;
         case 2: sdx = -dx; sdy = -dy; break;
         case 3: sdx = -dy; sdy =  dx; break;
+    }
+    if (needs_diagonal_rotation(g_rotation)) {
+        const int16_t rx = (sdx + sdy) * COS_45 / ROTATION_SCALE;
+        sdy = (sdy - sdx) * COS_45 / ROTATION_SCALE;
+        sdx = rx;
     }
     const int16_t ax = abs(sdx);
     const int16_t ay = abs(sdy);
@@ -168,7 +179,7 @@ void touch_hal_register_lvgl() {
 }
 
 void touch_hal_set_rotation(uint8_t rot) {
-    g_rotation = rot & 3U;
+    g_rotation = rot;
 }
 
 bool touch_hal_is_touched() {
@@ -256,8 +267,7 @@ TouchAction touch_hal_poll(uint32_t now_ms) {
                     g_lv_pressed = true;
                 }
                 // Fire swipe immediately in-flight once past threshold (no lift lag!)
-                if ((abs(dx) >= SWIPE_MIN_PX || abs(dy) >= SWIPE_MIN_PX) &&
-                    (now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
+                if ((now_ms - g_last_action_ms) >= DEBOUNCE_MS) {
                     const TouchAction swipe = map_delta_to_action(dx, dy);
                     if (swipe != TouchAction::Tap) {
                         g_swipe_fired = true;

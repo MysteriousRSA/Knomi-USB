@@ -10,6 +10,7 @@
 #include "protocol.h"
 #include "touch_hal.h"
 #include "ui.h"
+#include "ui_menu.h"
 
 namespace {
 
@@ -29,17 +30,21 @@ uint32_t g_cfg_rev           = 1;
 int8_t   g_override_bl       = -1;
 bool     g_was_stale         = true;
 bool     g_is_sleeping       = false;
-uint8_t  g_applied_rotation  = 0;
+uint16_t g_requested_rotation = 0;
 uint32_t g_action_seq        = 0;
 
 char g_cmd_json[KNOMI_MAX_FRAME_LEN];
 char g_cmd_reply[1152];
 
-void apply_hardware_config(bool is_stale) {
-    if (g_cfg.rotation != g_applied_rotation) {
-        touch_hal_set_rotation(display_set_rotation(g_cfg.rotation));
-        g_applied_rotation = g_cfg.rotation;
+void apply_rotation() {
+    const uint16_t degrees = ui_menu_rotation_angle(g_cfg.rotation_deg);
+    if (degrees != g_requested_rotation) {
+        touch_hal_set_rotation(display_set_rotation(degrees));
+        g_requested_rotation = degrees;
     }
+}
+
+void apply_hardware_config(bool is_stale) {
     const int8_t live_bl = (g_override_bl >= 1 && g_override_bl <= 16)
         ? g_override_bl
         : static_cast<int8_t>(g_cfg.brightness);
@@ -72,7 +77,7 @@ void on_ui_config_changed(bool reboot_requested) {
     g_last_activity_ms = millis();
     g_is_sleeping = false;
     g_override_bl = -1;
-    device_config_save(g_cfg);
+    const bool saved = device_config_save(g_cfg);
     g_cfg_rev++;
     if (reboot_requested) {
         ui_show_toast("REBOOTING...", true, millis());
@@ -84,6 +89,7 @@ void on_ui_config_changed(bool reboot_requested) {
     }
     ui_apply_config(g_cfg);
     apply_hardware_config(g_was_stale);
+    if (!saved) ui_show_toast("SETTINGS NOT SAVED", false, millis());
 }
 
 }  // namespace
@@ -99,8 +105,8 @@ void setup() {
     device_config_load(g_cfg);
 
     display_hal_init();
-    const uint8_t rotation = display_set_rotation(g_cfg.rotation);
-    g_applied_rotation = g_cfg.rotation;
+    const uint16_t rotation = display_set_rotation(g_cfg.rotation_deg);
+    g_requested_rotation = g_cfg.rotation_deg;
     display_set_backlight(static_cast<int8_t>(g_cfg.stale_brightness));
 
     touch_hal_init();
@@ -213,6 +219,7 @@ void loop() {
         }
     }
 
+    apply_rotation();
     const TouchAction act = touch_hal_poll(now);
     bool dispatch_act = (act != TouchAction::None);
     if (g_is_sleeping) {

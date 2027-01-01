@@ -30,7 +30,8 @@ constexpr int16_t  SWIPE_MIN_PX = 20;
 
 volatile bool g_irq_flag = false;
 bool g_initialized = false;
-uint8_t g_rotation = 0;
+uint8_t g_quarter_turns = 0;
+DisplayRotation g_rotation;
 
 bool g_touch_down = false;
 bool g_swipe_fired = false;
@@ -80,33 +81,27 @@ void map_point_rotated(int16_t x, int16_t y, int16_t &sx, int16_t &sy) {
     if (x > 239) x = 239;
     if (y < 0) y = 0;
     if (y > 239) y = 239;
-    switch (quarter_turns(g_rotation)) {
+    switch (g_quarter_turns) {
         case 0: sx = x;       sy = y;       break;
         case 1: sx = y;       sy = 239 - x; break;
         case 2: sx = 239 - x; sy = 239 - y; break;
         case 3: sx = 239 - y; sy = x;       break;
     }
-    if (needs_diagonal_rotation(g_rotation)) {
-        inverse_diagonal_point(sx, sy, 240, sx, sy);
-        sx = constrain(sx, 0, 239);
-        sy = constrain(sy, 0, 239);
-    }
+    g_rotation.inverse_point(sx, sy, 240, sx, sy);
+    sx = constrain(sx, 0, 239);
+    sy = constrain(sy, 0, 239);
 }
 
 TouchAction map_delta_to_action(int16_t dx, int16_t dy) {
     int16_t sdx = dx;
     int16_t sdy = dy;
-    switch (quarter_turns(g_rotation)) {
+    switch (g_quarter_turns) {
         case 0: sdx =  dx; sdy =  dy; break;
         case 1: sdx =  dy; sdy = -dx; break;
         case 2: sdx = -dx; sdy = -dy; break;
         case 3: sdx = -dy; sdy =  dx; break;
     }
-    if (needs_diagonal_rotation(g_rotation)) {
-        const int16_t rx = (sdx + sdy) * COS_45 / ROTATION_SCALE;
-        sdy = (sdy - sdx) * COS_45 / ROTATION_SCALE;
-        sdx = rx;
-    }
+    g_rotation.inverse_delta(sdx, sdy);
     const int16_t ax = abs(sdx);
     const int16_t ay = abs(sdy);
     if (ax >= SWIPE_MIN_PX && ax >= ay) {
@@ -178,8 +173,9 @@ void touch_hal_register_lvgl() {
     g_lvgl_registered = true;
 }
 
-void touch_hal_set_rotation(uint8_t rot) {
-    g_rotation = rot;
+void touch_hal_set_rotation(uint16_t degrees) {
+    g_quarter_turns = degrees / 90;
+    g_rotation.set_remainder(degrees);
 }
 
 bool touch_hal_is_touched() {

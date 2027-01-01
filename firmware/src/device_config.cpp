@@ -41,7 +41,7 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         body,
         sizeof(body),
         "@K1CR,{\"op\":\"%s\",\"ok\":%u,\"accent\":\"%s\",\"value\":\"%s\",\"bed\":\"%s\",\"bg\":\"%s\","
-        "\"brightness\":%u,\"stale_brightness\":%u,\"rotation\":%u,\"default_page\":%u,"
+        "\"brightness\":%u,\"stale_brightness\":%u,\"rotation\":%u,\"rotation_deg\":%u,\"default_page\":%u,"
         "\"use_gifs\":%s,\"print_gif\":%s,\"gif_temps\":%s,\"sleep_min\":%u,\"sleep_brightness\":%u,\"complete_sec\":%u,"
         "\"presets\":{\"pla\":[%u,%u],\"petg\":[%u,%u],\"abs\":[%u,%u]}}",
         op,
@@ -52,7 +52,8 @@ void format_cfg_reply(const DeviceConfig &cfg, const char *op, bool ok, char *ou
         c_bg,
         static_cast<unsigned>(cfg.brightness),
         static_cast<unsigned>(cfg.stale_brightness),
-        static_cast<unsigned>(cfg.rotation),
+        legacy_rotation_id(cfg.rotation_deg),
+        static_cast<unsigned>(cfg.rotation_deg),
         static_cast<unsigned>(cfg.default_page),
         cfg.use_gifs ? "true" : "false",
         cfg.print_gif ? "true" : "false",
@@ -102,10 +103,12 @@ void apply_json_fields(JsonObject obj, DeviceConfig &cfg) {
         if (v > 16) v = 16;
         cfg.stale_brightness = static_cast<uint8_t>(v);
     }
-    if (obj.containsKey("rotation")) {
+    if (obj["rotation_deg"].is<int>()) {
+        cfg.rotation_deg = normalize_rotation(obj["rotation_deg"].as<int>());
+    } else if (obj.containsKey("rotation")) {
         int v = obj["rotation"].as<int>();
         if (v < 0) v = 0;
-        cfg.rotation = static_cast<uint8_t>(v % DISPLAY_ROTATION_COUNT);
+        cfg.rotation_deg = legacy_rotation_degrees(v);
     }
     if (obj.containsKey("default_page")) {
         int v = obj["default_page"].as<int>();
@@ -161,7 +164,7 @@ void device_config_defaults(DeviceConfig &cfg) {
     cfg.bg_hex           = 0x000000;  // Pure black glass bezel
     cfg.brightness       = 16;
     cfg.stale_brightness = 10;
-    cfg.rotation         = 0;
+    cfg.rotation_deg     = 0;
     cfg.default_page     = 0;
     cfg.use_gifs         = true;
     cfg.print_gif        = false;
@@ -213,7 +216,8 @@ bool device_config_save(const DeviceConfig &cfg) {
     doc["bg"]               = c_bg;
     doc["brightness"]       = cfg.brightness;
     doc["stale_brightness"] = cfg.stale_brightness;
-    doc["rotation"]         = cfg.rotation;
+    doc["rotation"]         = legacy_rotation_id(cfg.rotation_deg);
+    doc["rotation_deg"]     = cfg.rotation_deg;
     doc["default_page"]     = cfg.default_page;
     doc["use_gifs"]         = cfg.use_gifs;
     doc["print_gif"]        = cfg.print_gif;

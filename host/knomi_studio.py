@@ -105,6 +105,7 @@ PRESET_KEYS = (
     "brightness",
     "stale_brightness",
     "rotation",
+    "rotation_deg",
     "default_page",
     "use_gifs",
     "gif_temps",
@@ -292,6 +293,8 @@ def sanitize_preset_config(raw: dict[str, Any]) -> dict[str, Any]:
         out["stale_brightness"] = max(1, min(16, int(raw["stale_brightness"])))
     if "rotation" in raw:
         out["rotation"] = max(0, int(raw["rotation"])) % 8
+    if "rotation_deg" in raw:
+        out["rotation_deg"] = int(raw["rotation_deg"]) % 360
     if "default_page" in raw:
         out["default_page"] = max(0, min(5, int(raw["default_page"])))
     if "sleep_min" in raw:
@@ -1319,17 +1322,8 @@ HTML_PAGE = r"""<!doctype html>
           <div class="sec-title"><span>Orientation &amp; GIF Playback</span></div>
 
           <div class="field">
-            <label for="selRotation">Screen Rotation</label>
-            <select id="selRotation" onchange="setRotation(this.value)">
-              <option value="0">0°</option>
-              <option value="4">45°</option>
-              <option value="1">90°</option>
-              <option value="5">135°</option>
-              <option value="2">180°</option>
-              <option value="6">225°</option>
-              <option value="3">270°</option>
-              <option value="7">315°</option>
-            </select>
+            <label for="rotationDeg">Screen Rotation (°)<span class="field-sub">0–359° clockwise</span></label>
+            <input type="number" id="rotationDeg" min="0" max="359" step="1" value="0" required oninput="onDraftEdit()" />
           </div>
 
           <div class="field">
@@ -1606,13 +1600,18 @@ function setIdleMode(mode, markDirty = true) {
   else drawSimulator();
 }
 
-function setRotation(rot, markDirty = true) {
-  document.getElementById('selRotation').value = String(Math.max(0, Math.trunc(Number(rot) || 0)) % 8);
-  if (markDirty) onDraftEdit();
-  else drawSimulator();
+let savedRotation = null;
+let supportsFineRotation = false;
+
+function configRotation(c) {
+  if (c.rotation_deg !== undefined) return c.rotation_deg;
+  if (c.rotation !== undefined) return (c.rotation % 4) * 90 + (c.rotation >= 4 ? 45 : 0);
+  return null;
 }
 
 function getDraft() {
+  const degrees = Number(document.getElementById('rotationDeg').value);
+  const preset = Math.round(degrees / 45) % 8;
   return {
     accent: document.getElementById('cAccent').value.toUpperCase(),
     value: document.getElementById('cValue').value.toUpperCase(),
@@ -1620,7 +1619,8 @@ function getDraft() {
     bg: document.getElementById('cBg').value.toUpperCase(),
     brightness: Number(document.getElementById('rBl').value),
     stale_brightness: Number(document.getElementById('rStaleBl').value),
-    rotation: Number(document.getElementById('selRotation').value),
+    rotation: Math.floor(preset / 2) + (preset % 2) * 4,
+    rotation_deg: degrees,
     default_page: Number(document.getElementById('selPage').value),
     sleep_min: Number(document.getElementById('selSleep').value || 0),
     sleep_brightness: idleMode === 'dim' ? Number(document.getElementById('rDimBl').value || 2) : 0,
@@ -1652,7 +1652,8 @@ function applyConfigToForm(c, markDirty = false) {
     document.getElementById('rStaleBl').value = c.stale_brightness;
     document.getElementById('lblStaleBl').textContent = c.stale_brightness + '/16';
   }
-  if (c.rotation !== undefined) setRotation(c.rotation, false);
+  const degrees = configRotation(c);
+  if (degrees !== null) document.getElementById('rotationDeg').value = degrees;
   if (c.default_page !== undefined) {
     document.getElementById('selPage').value = String(c.default_page);
     setSimPage(Number(c.default_page));
@@ -1759,7 +1760,7 @@ function drawSimulator() {
   const ctx = canvas.getContext('2d');
   const now = performance.now();
 
-  const deg = (cfg.rotation % 4) * 90 + (cfg.rotation >= 4 ? 45 : 0);
+  const deg = cfg.rotation_deg;
   canvas.style.transform = `rotate(${deg}deg)`;
   const gifImg = document.getElementById('gifPreviewImg');
   gifImg.style.transform = `rotate(${deg}deg)`;
@@ -2454,6 +2455,8 @@ function renderFullState(s) {
   }
 
   if (!dirty && s.config) {
+    savedRotation = configRotation(s.config);
+    supportsFineRotation = s.config.rotation_deg !== undefined;
     applyConfigToForm(s.config, false);
   }
 
@@ -2524,8 +2527,19 @@ async function toggleConnect() {
 
 async function saveConfig() {
   if (!connected) return toast('Display is not connected');
+  if (!document.getElementById('rotationDeg').reportValidity()) return;
+  const config = getDraft();
+  if (config.rotation_deg === savedRotation) {
+    // An unrelated edit should not undo a calibration made on the display.
+    delete config.rotation;
+    delete config.rotation_deg;
+  } else if (!supportsFineRotation) {
+    if (config.rotation_deg % 45 !== 0) return toast('Update the firmware to use 1° rotation');
+    delete config.rotation_deg;
+  }
   try {
-    await api('/api/config', getDraft());
+    const result = await api('/api/config', config);
+    if (!result.ok) throw new Error('Display could not save settings');
     setDirty(false);
     toast('Saved & applied to display');
     await loadFullState(true);

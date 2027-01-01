@@ -1,34 +1,48 @@
 #pragma once
 
+#include <math.h>
 #include <stdint.h>
 
-// The stored IDs 0–3 are the original quarter turns. IDs 4–7 add 45° to each.
-constexpr uint8_t DISPLAY_ROTATION_COUNT = 8;
-
-constexpr uint8_t quarter_turns(uint8_t rotation) {
-    return rotation & 3U;
+constexpr uint16_t normalize_rotation(int degrees) {
+    return (degrees % 360 + 360) % 360;
 }
 
-constexpr bool needs_diagonal_rotation(uint8_t rotation) {
-    return rotation >= 4;
+// IDs 0–3 were the original quarter turns. IDs 4–7 added 45° to each.
+constexpr uint16_t legacy_rotation_degrees(unsigned id) {
+    return (id % 4) * 90 + (id % 8 >= 4 ? 45 : 0);
 }
 
-constexpr unsigned rotation_degrees(uint8_t rotation) {
-    return quarter_turns(rotation) * 90U + (needs_diagonal_rotation(rotation) ? 45U : 0U);
+inline unsigned legacy_rotation_id(uint16_t degrees) {
+    const unsigned preset = ((degrees + 22) / 45) % 8;
+    return preset / 2 + (preset % 2) * 4;
 }
 
-constexpr uint8_t next_display_rotation(uint8_t rotation) {
-    return needs_diagonal_rotation(rotation) ? (rotation + 1U) % 4U : rotation + 4U;
-}
+// The panel handles quarter turns. Both pixel sampling and touch use this
+// inverse transform for the remaining angle, rounded to the nearest pixel.
+struct DisplayRotation {
+    static constexpr int32_t SCALE = 65536;
+    int32_t cosine = SCALE;
+    int32_t sine = 0;
 
-// Q16 inverse 45° rotation, shared by the display sampler and touch mapping.
-constexpr int32_t ROTATION_SCALE = 65536;
-constexpr int32_t COS_45 = 46341;
+    void set_remainder(uint16_t degrees) {
+        constexpr float RADIANS_PER_DEGREE = 0.017453292519943295f;
+        const float radians = (degrees % 90) * RADIANS_PER_DEGREE;
+        cosine = lroundf(cosf(radians) * SCALE);
+        sine = lroundf(sinf(radians) * SCALE);
+    }
 
-inline void inverse_diagonal_point(int16_t x, int16_t y, int16_t size,
-                                   int16_t &sx, int16_t &sy) {
-    // Rotate about the center between pixels. Adding half a pixel rounds to nearest.
-    const int32_t center = size * (ROTATION_SCALE / 2);
-    sx = (center + (x + y - (size - 1)) * COS_45) >> 16;
-    sy = (center + (y - x) * COS_45) >> 16;
-}
+    void inverse_point(int16_t x, int16_t y, int16_t size, int16_t &sx, int16_t &sy) const {
+        const int32_t edge = size - 1;
+        const int32_t dx = 2 * x - edge;
+        const int32_t dy = 2 * y - edge;
+        const int32_t center = size * SCALE;
+        sx = (center + dx * cosine + dy * sine) >> 17;
+        sy = (center + dy * cosine - dx * sine) >> 17;
+    }
+
+    void inverse_delta(int16_t &dx, int16_t &dy) const {
+        const int32_t x = dx * cosine + dy * sine;
+        dy = (dy * cosine - dx * sine) / SCALE;
+        dx = x / SCALE;
+    }
+};

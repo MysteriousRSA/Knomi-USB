@@ -21,6 +21,7 @@ void ui_menu_show_page(uint8_t page, const TelemetryState &state, const DeviceCo
 
 // Modal overlays (Print Controls, Temp Dial, Cancel/Reboot Confirm, Device Info)
 bool ui_menu_has_overlay();
+uint16_t ui_menu_rotation_angle(uint16_t saved);
 void ui_menu_open_print_overlay(const TelemetryState &state, const DeviceConfig &cfg);
 bool ui_menu_close_overlay();  // Closes active modal / returns to parent modal.
 void ui_menu_force_close_overlay();

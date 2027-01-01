@@ -21,15 +21,16 @@ static lv_color_t g_buf1[TFT_WIDTH * DRAW_BUF_LINES];
 static lv_disp_drv_t g_disp_drv;
 lv_color_t *g_frame = nullptr;
 lv_color_t g_rotated_row[TFT_WIDTH];
-bool g_rotate_diagonally = false;
+bool g_rotate_in_software = false;
+DisplayRotation g_rotation;
 
-void flush_diagonal_frame() {
+void flush_rotated_frame() {
     g_tft.startWrite();
     g_tft.setAddrWindow(0, 0, TFT_WIDTH, TFT_HEIGHT);
     for (int16_t y = 0; y < TFT_HEIGHT; ++y) {
         for (int16_t x = 0; x < TFT_WIDTH; ++x) {
             int16_t sx, sy;
-            inverse_diagonal_point(x, y, TFT_WIDTH, sx, sy);
+            g_rotation.inverse_point(x, y, TFT_WIDTH, sx, sy);
             g_rotated_row[x].full = (sx >= 0 && sx < TFT_WIDTH && sy >= 0 && sy < TFT_HEIGHT)
                 ? g_frame[sy * TFT_WIDTH + sx].full
                 : 0;
@@ -43,14 +44,14 @@ void disp_flush_cb(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color
     const uint32_t w = static_cast<uint32_t>(area->x2 - area->x1 + 1);
     const uint32_t h = static_cast<uint32_t>(area->y2 - area->y1 + 1);
 
-    if (g_rotate_diagonally) {
+    if (g_rotate_in_software) {
         // LVGL only redraws invalidated regions. Keep the logical frame in PSRAM
         // and send the rotated frame once after all strips have been composited.
         for (uint32_t row = 0; row < h; ++row) {
             memcpy(g_frame + (area->y1 + row) * TFT_WIDTH + area->x1,
                    color_p + row * w, w * sizeof(lv_color_t));
         }
-        if (lv_disp_flush_is_last(disp)) flush_diagonal_frame();
+        if (lv_disp_flush_is_last(disp)) flush_rotated_frame();
         lv_disp_flush_ready(disp);
         return;
     }
@@ -111,17 +112,18 @@ void display_set_backlight(int8_t level) {
     g_backlight_level = level;
 }
 
-uint8_t display_set_rotation(uint8_t rot) {
-    if (needs_diagonal_rotation(rot) && !g_frame) {
+uint16_t display_set_rotation(uint16_t degrees) {
+    if (degrees % 90 != 0 && !g_frame) {
         g_frame = static_cast<lv_color_t *>(ps_calloc(TFT_WIDTH * TFT_HEIGHT, sizeof(lv_color_t)));
     }
-    g_rotate_diagonally = needs_diagonal_rotation(rot) && g_frame != nullptr;
-    g_tft.setRotation(quarter_turns(rot));
+    g_rotate_in_software = degrees % 90 != 0 && g_frame != nullptr;
+    if (g_rotate_in_software) g_rotation.set_remainder(degrees);
+    g_tft.setRotation(degrees / 90);
     if (lv_scr_act()) {
         lv_obj_invalidate(lv_scr_act());
     }
     // If PSRAM allocation failed, keep touch aligned to the hardware quarter turn.
-    return g_rotate_diagonally ? rot : quarter_turns(rot);
+    return g_rotate_in_software ? degrees : (degrees / 90) * 90;
 }
 
 void display_hal_init() {

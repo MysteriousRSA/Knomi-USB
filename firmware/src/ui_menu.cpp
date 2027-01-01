@@ -7,6 +7,7 @@
 
 #include "display_rotation.h"
 #include "gif_manager.h"
+#include "rotation_accel.h"
 #include "ui_assets.h"
 
 namespace {
@@ -18,6 +19,7 @@ enum class Overlay : uint8_t {
     TempDial,
     ConfirmReboot,
     Info,
+    Rotation,
 };
 
 enum class HeaterSel : uint8_t {
@@ -160,6 +162,20 @@ lv_obj_t *g_set_lbl_rot  = nullptr;
 lv_obj_t *g_set_lbl_gif  = nullptr;
 lv_obj_t *g_set_lbl_slp  = nullptr;
 bool      g_slp_long_pressed = false;
+
+lv_obj_t *g_rotation_layer = nullptr;
+lv_obj_t *g_rotation_controls = nullptr;
+lv_obj_t *g_rotation_status = nullptr;
+lv_obj_t *g_rotation_value = nullptr;
+lv_obj_t *g_rotation_title = nullptr;
+lv_obj_t *g_rotation_exit_label = nullptr;
+uint16_t g_rotation_preview = 0;
+uint32_t g_rotation_started = 0;
+bool g_rotation_sampling = false;
+bool g_rotation_mount_prompt = false;
+GravityWindow g_gravity_window;
+constexpr uint32_t ROTATION_MOUNT_MS = 4000;
+constexpr uint32_t ROTATION_TIMEOUT_MS = 20000;
 
 // --- Overlay: Print Control ---
 lv_obj_t *g_ov_prt_layer     = nullptr;
@@ -828,7 +844,7 @@ void refresh_p4_settings() {
         lv_obj_set_style_text_color(g_set_bl_val, g_col_text, 0);
     }
     if (g_set_lbl_rot) {
-        snprintf(buf, sizeof(buf), "ROT %u\xC2\xB0", rotation_degrees(c.rotation));
+        snprintf(buf, sizeof(buf), "ROT %u\xC2\xB0", static_cast<unsigned>(c.rotation_deg));
         lv_label_set_text(g_set_lbl_rot, buf);
     }
     if (g_set_lbl_gif) lv_label_set_text(g_set_lbl_gif, c.use_gifs ? "GIF ON" : "GIF OFF");
@@ -928,6 +944,10 @@ void refresh_ov_info(bool refresh_fs) {
 }
 
 void show_overlay(Overlay ov) {
+    if (g_overlay == Overlay::Rotation && g_rotation_sampling && ov != Overlay::Rotation) {
+        rotation_accel_stop();
+        g_rotation_sampling = false;
+    }
     g_overlay = ov;
     const bool open = (ov != Overlay::None);
     set_hidden(g_ov_root, !open);
@@ -940,6 +960,7 @@ void show_overlay(Overlay ov) {
     set_hidden(g_ov_dial.layer,   ov != Overlay::TempDial);
     set_hidden(g_ov_reboot_layer, ov != Overlay::ConfirmReboot);
     set_hidden(g_ov_info_layer,   ov != Overlay::Info);
+    set_hidden(g_rotation_layer, ov != Overlay::Rotation);
 
     if (ov == Overlay::PrintControl) refresh_ov_print();
     else if (ov == Overlay::TempDial) refresh_temp_dial(g_ov_dial);
@@ -1037,8 +1058,81 @@ void on_set_bl(lv_event_t *e) {
 
 void on_set_rot(lv_event_t *) {
     if (!btn_debounce() || !g_cfg_ptr) return;
-    g_cfg_ptr->rotation = next_display_rotation(g_cfg_ptr->rotation);
+    const int degrees = g_cfg_ptr->rotation_deg;
+    g_cfg_ptr->rotation_deg = normalize_rotation((degrees / 45 + 1) * 45);
     notify_cfg_changed(false);
+    refresh_p4_settings();
+}
+
+void refresh_rotation_value() {
+    char text[12];
+    snprintf(text, sizeof(text), "%u\xC2\xB0", static_cast<unsigned>(g_rotation_preview));
+    lv_label_set_text(g_rotation_value, text);
+}
+
+void finish_auto_rotation(const char *status) {
+    if (g_rotation_sampling) rotation_accel_stop();
+    g_rotation_sampling = false;
+    lv_label_set_text(g_rotation_status, status);
+    lv_label_set_text(g_rotation_exit_label, "CANCEL");
+    refresh_rotation_value();
+    set_hidden(g_rotation_controls, false);
+}
+
+void on_set_rot_long(lv_event_t *) {
+    if (!g_cfg_ptr) return;
+    g_rotation_preview = g_cfg_ptr->rotation_deg;
+    g_gravity_window = {};
+    g_rotation_sampling = rotation_accel_start();
+    g_rotation_started = millis();
+    show_overlay(Overlay::Rotation);
+    set_hidden(g_rotation_controls, true);
+    if (g_rotation_sampling) {
+        g_rotation_mount_prompt = true;
+        lv_label_set_text(g_rotation_status, "Place in mount\nthen hold still");
+        lv_label_set_text(g_rotation_exit_label, "MANUAL");
+    } else {
+        finish_auto_rotation("Sensor unavailable");
+    }
+}
+
+void update_auto_rotation() {
+    const uint32_t elapsed = millis() - g_rotation_started;
+    if (elapsed < ROTATION_MOUNT_MS) return;
+    if (elapsed >= ROTATION_TIMEOUT_MS) {
+        finish_auto_rotation("Couldn't get a still reading");
+        return;
+    }
+
+    if (g_rotation_mount_prompt) {
+        g_rotation_mount_prompt = false;
+        lv_label_set_text(g_rotation_status, "Hold still...");
+    }
+    Acceleration sample;
+    if (!rotation_accel_read(sample)) return;
+    switch (g_gravity_window.add(sample, g_rotation_preview)) {
+        case GravityResult::Ready:   finish_auto_rotation("Check alignment"); break;
+        case GravityResult::TooFlat: finish_auto_rotation("Too flat for auto"); break;
+        case GravityResult::Waiting: break;
+    }
+}
+
+void on_rotation_step(lv_event_t *e) {
+    const int step = reinterpret_cast<intptr_t>(lv_event_get_user_data(e));
+    g_rotation_preview = normalize_rotation(g_rotation_preview + step);
+    refresh_rotation_value();
+}
+
+void on_rotation_manual(lv_event_t *) {
+    if (g_rotation_sampling) finish_auto_rotation("Adjust angle");
+    else show_overlay(Overlay::None);
+}
+
+void on_rotation_save(lv_event_t *) {
+    const bool changed = g_cfg_ptr->rotation_deg != g_rotation_preview;
+    g_cfg_ptr->rotation_deg = g_rotation_preview;
+    show_overlay(Overlay::None);
+    if (changed) notify_cfg_changed(false);
     refresh_p4_settings();
 }
 
@@ -1186,7 +1280,9 @@ void build_page4_settings() {
     g_set_bl_val = make_lbl(g_p4_layer, &lv_font_montserrat_14, g_col_text, LV_ALIGN_CENTER, 0, -48, "BL 16");
     make_pill(g_p4_layer, 34, 28,  58, -48, "+",              &lv_font_montserrat_16, 0, on_set_bl, reinterpret_cast<void *>(static_cast<intptr_t>(1)));
 
-    make_pill(g_p4_layer, 72, 30, -40, -10, "ROT 0\xC2\xB0", &lv_font_montserrat_12, 1, on_set_rot, nullptr, &g_set_lbl_rot);
+    lv_obj_t *rot_btn = make_pill(g_p4_layer, 72, 30, -40, -10, "ROT 0\xC2\xB0", &lv_font_montserrat_12, 1, nullptr, nullptr, &g_set_lbl_rot);
+    lv_obj_add_event_cb(rot_btn, on_set_rot, LV_EVENT_SHORT_CLICKED, nullptr);
+    lv_obj_add_event_cb(rot_btn, on_set_rot_long, LV_EVENT_LONG_PRESSED, nullptr);
     make_pill(g_p4_layer, 72, 30,  40, -10, "GIF ON",        &lv_font_montserrat_12, 2, on_set_gif, nullptr, &g_set_lbl_gif);
 
     lv_obj_t *slp_btn = make_pill(g_p4_layer, 72, 30, -40, 28, "SLP OFF", &lv_font_montserrat_12, 3, on_set_sleep, nullptr, &g_set_lbl_slp);
@@ -1239,7 +1335,29 @@ void build_ov_info() {
     make_pill(g_ov_info_layer, 68, 26, 0, 72, "BACK", &lv_font_montserrat_12, 3, on_ov_close);
 }
 
+void build_ov_rotation() {
+    g_rotation_layer = make_sublayer(g_ov_root);
+    g_rotation_title = make_lbl(g_rotation_layer, &lv_font_montserrat_14, g_col_text, LV_ALIGN_CENTER, 0, -73, "ROTATION");
+    g_rotation_status = make_lbl(g_rotation_layer, &lv_font_montserrat_12, g_col_text, LV_ALIGN_CENTER, 0, -45, "");
+    lv_obj_set_style_text_align(g_rotation_status, LV_TEXT_ALIGN_CENTER, 0);
+
+    g_rotation_controls = make_sublayer(g_rotation_layer);
+    g_rotation_value = make_lbl(g_rotation_controls, &lv_font_montserrat_16, g_col_text, LV_ALIGN_CENTER, 0, -8, "");
+    make_pill(g_rotation_controls, 44, 34, -62, -8, "-1\xC2\xB0", &lv_font_montserrat_12, 1, on_rotation_step,
+              reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
+    make_pill(g_rotation_controls, 44, 34, 62, -8, "+1\xC2\xB0", &lv_font_montserrat_12, 1, on_rotation_step,
+              reinterpret_cast<void *>(static_cast<intptr_t>(1)));
+    make_pill(g_rotation_controls, 60, 26, -40, 32, "+90\xC2\xB0", &lv_font_montserrat_12, 1, on_rotation_step,
+              reinterpret_cast<void *>(static_cast<intptr_t>(90)));
+    make_pill(g_rotation_controls, 60, 26, 40, 32, "SAVE", &lv_font_montserrat_12, 4, on_rotation_save);
+    make_pill(g_rotation_layer, 76, 26, 0, 69, "CANCEL", &lv_font_montserrat_12, 3, on_rotation_manual,
+              nullptr, &g_rotation_exit_label);
+}
+
 void retheme_all() {
+    lv_obj_set_style_text_color(g_rotation_title, g_col_text, 0);
+    lv_obj_set_style_text_color(g_rotation_status, g_col_text, 0);
+    lv_obj_set_style_text_color(g_rotation_value, g_col_text, 0);
     if (g_pages_ring) {
         lv_obj_set_style_arc_color(g_pages_ring, g_col_accent_dk, LV_PART_MAIN);
         lv_obj_set_style_arc_color(g_pages_ring, g_col_border, LV_PART_INDICATOR);
@@ -1311,6 +1429,7 @@ void ui_menu_init(lv_obj_t *scr, DeviceConfig *cfg) {
     build_temp_dial(g_ov_root, g_ov_dial);
     build_ov_reboot();
     build_ov_info();
+    build_ov_rotation();
 
     retheme_all();
     show_overlay(Overlay::None);
@@ -1320,6 +1439,9 @@ void ui_menu_set_action_callback(UiActionCallback cb) { g_action_cb = cb; }
 void ui_menu_set_config_callback(UiConfigChangedCallback cb) { g_cfg_cb = cb; }
 
 void ui_menu_apply_config(const DeviceConfig &cfg) {
+    if (g_overlay == Overlay::Rotation && cfg.rotation_deg != g_cfg_cache.rotation_deg) {
+        show_overlay(Overlay::None);
+    }
     g_cfg_cache = cfg;
     compute_palette(cfg);
     retheme_all();
@@ -1348,6 +1470,10 @@ void ui_menu_show_page(uint8_t page, const TelemetryState &state, const DeviceCo
 }
 
 bool ui_menu_has_overlay() { return g_overlay != Overlay::None; }
+
+uint16_t ui_menu_rotation_angle(uint16_t saved) {
+    return g_overlay == Overlay::Rotation ? g_rotation_preview : saved;
+}
 
 void ui_menu_open_print_overlay(const TelemetryState &state, const DeviceConfig &cfg) {
     g_state_cache = state;
@@ -1380,6 +1506,7 @@ void ui_menu_update(uint8_t active_page, const TelemetryState &state, const Devi
     if (g_overlay == Overlay::PrintControl) refresh_ov_print(false);
     else if (g_overlay == Overlay::TempDial) refresh_temp_dial(g_ov_dial, false);
     else if (g_overlay == Overlay::Info) refresh_ov_info(false);
+    else if (g_overlay == Overlay::Rotation && g_rotation_sampling) update_auto_rotation();
 
     if (active_page == 1) refresh_temp_dial(g_p1_dial, false);
     else if (active_page == 2) refresh_p2_extrude(false);

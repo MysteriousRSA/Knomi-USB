@@ -29,7 +29,7 @@ Open `http://<your-printer>.local:6969` in any browser on your LAN:
 - **Display Tab:**
   - **Backlight & Idle Power:** Live & Stale backlight sliders (`1–16`), **Idle Timeout** (`Off`, `1m`, `5m`, `10m`, `15m`, `30m`, `60m`), **Idle Mode** (`Sleep (Off)` vs. `Dim`), and **Dim Brightness** (`1–15 / 16`).
     - *Tip:* On the physical KNOMI **Settings** page, **long-press** the `SLP`/`DIM` pill to toggle between Sleep and Dim directly on the touchscreen! In **Dim** mode, swiping both wakes and navigates in one motion.
-  - **Orientation & GIF Playback:** Screen Rotation in 45° steps, Default Boot Page, GIF overlay toggles, and **Completed Animation Time** (`Until cleared` or `30 s`–`60 m` before returning to idle/standby).
+  - **Orientation & GIF Playback:** Screen Rotation from 0° to 359° clockwise in 1° steps, Default Boot Page, GIF overlay toggles, and **Completed Animation Time** (`Until cleared` or `30 s`–`60 m` before returning to idle/standby).
   - **Touch Preheat Presets:** Configurable PLA, PETG, and ABS Nozzle/Bed targets (°C).
 - **GIFs Tab:**
   - LittleFS & PSRAM usage meter, **Restore Defaults** button, **GIF Packs** selector (`Preview` + `Install Pack`), and per-slot `Upload` / `Del` grid.
@@ -37,6 +37,12 @@ Open `http://<your-printer>.local:6969` in any browser on your LAN:
   - Live Klipper/Kalico bridge status, auto-detected capability pills (`Z-TILT`, `QGL`, `MESH`, `CHAMBER`, `FILAMENT`, `EXTRUDE OK`), **Touch Printer Control** safety toggle, browser **Firmware Update (`.bin`)**, maintenance actions (`Reboot`, `Hard Reset (RTS)`, `Factory Reset`), and the copyable `_KNOMI_STATUS` macro snippet.
 
 ---
+
+## Calibrate Screen Rotation
+
+- **On the KNOMI:** Open **Settings** and hold **ROT**. Seat the screen in its mount during the four-second prompt, then leave it still. Check the preview, use **−1°** or **+1°** to fine-tune, and tap **Save**. A quick tap on **ROT** still advances to the next 45° preset.
+- **Manual calibration:** Tap **Manual** during the mount prompt, or adjust the angle after the automatic reading. The accelerometer needs gravity to project onto the face of the display, so near-horizontal mounts use manual adjustment.
+- **In Studio:** Open **Display → Screen Rotation**, enter the clockwise angle, and click **Apply & Save to Display**. Use **Refresh** to read back a calibration saved on the KNOMI.
 
 ## Supported GIF State Slots
 

@@ -12,7 +12,7 @@ struct DeviceConfig {
     uint32_t bg_hex;           // Background color (default 0x000000)
     uint8_t  brightness;       // Live AW9364 brightness 1..16 (default 16)
     uint8_t  stale_brightness; // Stale AW9364 brightness 1..16 (default 10)
-    uint8_t  rotation;         // Display rotation ID (see display_rotation.h)
+    uint16_t rotation_deg;     // Clockwise display angle, 0–359°
     uint8_t  default_page;     // 0=Auto, 1=Temp Cards, 2=Pro Telemetry
     bool     use_gifs;         // Play installed LittleFS GIFs when available
     bool     print_gif;        // Use printing.gif during printing instead of 360% gauge

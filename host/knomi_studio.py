@@ -1354,12 +1354,13 @@ HTML_PAGE = r"""<!doctype html>
           </div>
 
           <div class="field">
-            <label>Completed Animation Time<span class="field-sub">How long to show completed state before returning to idle</span></label>
+            <label for="selCompleteSec">Completed Animation Time<span class="field-sub">How long to show completed state before returning to idle</span></label>
             <select id="selCompleteSec" onchange="onDraftEdit()">
               <option value="0">Until cleared (Always)</option>
               <option value="30">30 seconds</option>
               <option value="60">1 minute</option>
               <option value="120">2 minutes</option>
+              <option value="180" selected>3 minutes (default)</option>
               <option value="300">5 minutes</option>
               <option value="600">10 minutes</option>
               <option value="900">15 minutes</option>
@@ -1624,7 +1625,7 @@ function getDraft() {
     default_page: Number(document.getElementById('selPage').value),
     sleep_min: Number(document.getElementById('selSleep').value || 0),
     sleep_brightness: idleMode === 'dim' ? Number(document.getElementById('rDimBl').value || 2) : 0,
-    complete_sec: Number(document.getElementById('selCompleteSec').value || 0),
+    complete_sec: Number(document.getElementById('selCompleteSec').value),
     use_gifs: document.getElementById('chkUseGifs').checked,
     gif_temps: document.getElementById('chkGifTemps').checked,
     print_gif: document.getElementById('chkPrintGif').checked,

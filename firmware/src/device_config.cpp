@@ -177,7 +177,7 @@ void device_config_defaults(DeviceConfig &cfg) {
     cfg.abs_bed          = 105;
     cfg.sleep_min        = 0;
     cfg.sleep_brightness = 0;
-    cfg.complete_sec     = 0;
+    cfg.complete_sec     = 180;
 }
 
 bool device_config_load(DeviceConfig &cfg) {

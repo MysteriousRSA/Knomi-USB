@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Standalone Klipper Unix-socket -> KNOMI V2 USB serial telemetry bridge.
+"""Moonraker -> KNOMI V2 USB serial telemetry bridge.
 
 Design goals:
-- Strictly read-only Klipper UDS client (info, objects/list, objects/subscribe).
-- Zero Moonraker and zero Wi-Fi dependency.
+- Moonraker HTTP telemetry and allowlisted G-code for optional touch controls.
+- The display connects to the bridge over USB-C.
 - Pure Python 3 standard library on Linux (no pip/pyserial required on Buildroot/K1 Max).
 - Non-resetting CH340K serial open (DTR=False, RTS=False, -hupcl).
-- Independent reconnect loops for Klipper UDS and USB serial so unplugging or
+- Independent reconnect loops for Moonraker and USB serial so unplugging or
   rebooting the display never interrupts an active Klipper print.
 - Adaptive idle TX rate throttling (1.25 Hz idle / 4 Hz active) for low host CPU.
 - Optional embedded Config Studio Web UI (`--web-port 6969`) sharing the single
@@ -39,6 +39,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from knomi_moonraker import DEFAULT_CONFIG_PATH, DEFAULT_MOONRAKER_URL, MoonrakerClient, PrinterSnapshot
+
 try:
     import fcntl
     import termios
@@ -62,20 +64,6 @@ else:
 
 LOG = logging.getLogger("knomi_usb_bridge")
 
-SUBSCRIPTION_SPEC: dict[str, Optional[list[str]]] = {
-    "extruder": ["temperature", "target", "can_extrude"],
-    "heater_bed": ["temperature", "target"],
-    "print_stats": ["state", "filename", "filament_used", "print_duration", "info"],
-    "display_status": ["progress"],
-    "virtual_sdcard": ["progress", "is_active"],
-    "motion_report": ["live_velocity", "live_extruder_velocity"],
-    "toolhead": ["max_accel"],
-    "fan": ["speed"],
-    "webhooks": ["state"],
-    "idle_timeout": ["state"],
-    "gcode_macro _KNOMI_STATUS": None,
-}
-
 # Capability bitmask shared with firmware `protocol.h`
 CAP_CONTROL_ENABLED = 1 << 0
 CAP_QGL             = 1 << 1
@@ -85,12 +73,6 @@ CAP_CAN_EXTRUDE     = 1 << 4
 CAP_LOAD_MACRO      = 1 << 5
 CAP_UNLOAD_MACRO    = 1 << 6
 CAP_CHAMBER_HEATER  = 1 << 7
-
-DEFAULT_SOCKET_CANDIDATES = (
-    "/tmp/klippy_uds",
-    "/usr/data/printer_data/comms/klippy.sock",
-    "/run/klipper/api",
-)
 
 TIOCMBIS = 0x5416
 TIOCMBIC = 0x5417
@@ -153,15 +135,6 @@ def parse_prefixed_reply(line: str, expected_prefix: str) -> Optional[dict[str, 
         return None
 
 
-def discover_klipper_socket() -> Optional[str]:
-    candidates: list[str] = list(DEFAULT_SOCKET_CANDIDATES)
-    candidates.extend(sorted(glob.glob("/home/*/printer_data/comms/klippy.sock")))
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-    return None
-
-
 def discover_linux_serial_by_vid_pid(vid_pid: str) -> Optional[str]:
     parts = vid_pid.lower().split(":")
     if len(parts) != 2:
@@ -216,24 +189,6 @@ def is_printer_active(payload: dict[str, Any]) -> bool:
     if abs(_safe_float(payload.get("v"), 0.0)) >= 0.5 or abs(_safe_float(payload.get("ev"), 0.0)) >= 0.2:
         return True
     return False
-
-
-def detect_chamber_object(available: set[str]) -> tuple[Optional[str], bool]:
-    """Find best chamber heater/fan/sensor object from Klipper `objects/list`. Returns (obj_name, is_heater)."""
-    if "heater_generic chamber" in available:
-        return "heater_generic chamber", True
-    for name in sorted(available):
-        if name.startswith("heater_generic ") and "chamber" in name.lower():
-            return name, True
-    if "temperature_fan chamber_fan" in available:
-        return "temperature_fan chamber_fan", False
-    for name in sorted(available):
-        if name.startswith("temperature_fan ") and "chamber" in name.lower():
-            return name, False
-    for name in sorted(available):
-        if name.startswith("temperature_sensor ") and "chamber" in name.lower():
-            return name, False
-    return None, False
 
 
 def compute_capabilities(
@@ -416,7 +371,7 @@ def find_esptool_cmd() -> list[str]:
 def build_telemetry_payload(
     status: dict[str, dict[str, Any]],
     seq: int,
-    uds_connected: bool,
+    printer_connected: bool,
     backlight: Optional[int] = None,
     chamber_obj: Optional[str] = None,
     caps_mask: int = 0,
@@ -432,7 +387,7 @@ def build_telemetry_payload(
     webhooks = status.get("webhooks", {})
     idle_timeout = status.get("idle_timeout", {})
 
-    if uds_connected:
+    if printer_connected:
         st = str(print_stats.get("state") or "standby").lower()
         ks = str(webhooks.get("state") or "ready").lower()
     else:
@@ -449,7 +404,7 @@ def build_telemetry_payload(
 
     knomi_macro = status.get("gcode_macro _KNOMI_STATUS", {})
     activity = ""
-    if uds_connected and isinstance(knomi_macro, dict):
+    if printer_connected and isinstance(knomi_macro, dict):
         for key in ("homing", "probing", "qgling", "heating_nozzle", "heating_bed"):
             if knomi_macro.get(key):
                 activity = key
@@ -469,13 +424,13 @@ def build_telemetry_payload(
         "a": round(_safe_float(toolhead.get("max_accel"), 0.0), 0),
         "fu": round(_safe_float(print_stats.get("filament_used"), 0.0), 1),
     }
-    if uds_connected and chamber_obj and chamber_obj in status:
+    if printer_connected and chamber_obj and chamber_obj in status:
         chm = status.get(chamber_obj, {})
         if isinstance(chm, dict) and "temperature" in chm:
             payload["ct"] = round(_safe_float(chm.get("temperature"), 0.0), 1)
             if "target" in chm:
                 payload["ctg"] = round(_safe_float(chm.get("target"), 0.0), 1)
-    if uds_connected and st in ("printing", "paused", "complete"):
+    if printer_connected and st in ("printing", "paused", "complete"):
         fn = shorten_print_filename(str(print_stats.get("filename") or ""), max_len=20)
         if fn:
             payload["fn"] = fn
@@ -491,12 +446,12 @@ def build_telemetry_payload(
             if lt > 0:
                 payload["ly"] = max(0, ly)
                 payload["lt"] = lt
-    if uds_connected and "fan" in status:
+    if printer_connected and "fan" in status:
         fan_obj = status.get("fan", {})
         if isinstance(fan_obj, dict) and "speed" in fan_obj:
             spd = max(0.0, min(1.0, _safe_float(fan_obj.get("speed"), 0.0)))
             payload["fan"] = int(round(spd * 100.0))
-    if uds_connected and caps_mask:
+    if printer_connected and caps_mask:
         payload["caps"] = int(caps_mask)
     if host_url:
         payload["host"] = str(host_url)[:31]
@@ -505,271 +460,6 @@ def build_telemetry_payload(
     if backlight is not None:
         payload["bl"] = max(1, min(16, int(backlight)))
     return payload
-
-
-def merge_klipper_status(cache: dict[str, dict[str, Any]], patch: dict[str, Any]) -> None:
-    if not isinstance(patch, dict):
-        return
-    for obj_name, fields in patch.items():
-        if isinstance(fields, dict):
-            dst = cache.setdefault(obj_name, {})
-            dst.update(fields)
-
-
-class KlipperUDSClient:
-    """Non-blocking client for Klipper's 0x03-framed Unix domain socket."""
-
-    def __init__(self, socket_path: Optional[str], lite: bool = False) -> None:
-        self.configured_path = socket_path
-        self.lite = bool(lite)
-        self.active_path: Optional[str] = None
-        self.sock: Optional[socket.socket] = None
-        self.rx_buf = bytearray()
-        self.status: dict[str, dict[str, Any]] = {}
-        self.info: dict[str, Any] = {}
-        self.available_objects: set[str] = set()
-        self.chamber_object: Optional[str] = None
-        self.chamber_is_heater: bool = False
-        self.connected = False
-        self.subscribed = False
-        self._req_id = 0
-        self._pending: dict[int, str] = {}
-        self._next_retry_at = 0.0
-        self._backoff = 0.5
-
-    def get_capabilities(self, control_enabled: bool) -> dict[str, Any]:
-        return compute_capabilities(
-            self.available_objects,
-            self.status,
-            control_enabled=control_enabled,
-            chamber_obj=self.chamber_object,
-            chamber_is_heater=self.chamber_is_heater,
-        )
-
-    def send_gcode(self, script: str, timeout: float = 12.0) -> tuple[bool, str]:
-        """Execute an allowlisted G-code script over a dedicated UDS RPC connection without blocking telemetry."""
-        path = self.active_path or self.configured_path or discover_klipper_socket()
-        if not path:
-            return False, "KLIPPER OFFLINE"
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            s.settimeout(timeout)
-            s.connect(path)
-            req = json.dumps(
-                {"id": 1, "method": "gcode/script", "params": {"script": script}},
-                separators=(",", ":"),
-            ).encode("utf-8") + b"\x03"
-            s.sendall(req)
-            buf = bytearray()
-            while b"\x03" not in buf:
-                chunk = s.recv(4096)
-                if not chunk:
-                    break
-                buf.extend(chunk)
-            if b"\x03" not in buf:
-                return False, "NO KLIPPER REPLY"
-            raw = bytes(buf[: buf.index(b"\x03")])
-            resp = json.loads(raw.decode("utf-8"))
-            if "error" in resp:
-                err = resp["error"]
-                msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
-                return False, msg.strip()[:36] or "KLIPPER ERROR"
-            return True, ""
-        except socket.timeout:
-            # Long-running macros (G28/Z_TILT/BED_MESH) may take longer than RPC timeout while executing fine
-            return True, ""
-        except OSError as exc:
-            return False, str(exc)[:36]
-        finally:
-            try:
-                s.close()
-            except OSError:
-                pass
-
-    def close(self) -> None:
-        if self.sock is not None:
-            try:
-                self.sock.close()
-            except OSError:
-                pass
-        self.sock = None
-        self.rx_buf.clear()
-        self._pending.clear()
-        self.connected = False
-        self.subscribed = False
-
-    def _send_request(self, method: str, params: Optional[dict[str, Any]] = None) -> int:
-        assert self.sock is not None
-        self._req_id += 1
-        rid = self._req_id
-        msg: dict[str, Any] = {"id": rid, "method": method}
-        if params is not None:
-            msg["params"] = params
-        raw = json.dumps(msg, separators=(",", ":")).encode("utf-8") + b"\x03"
-        self.sock.sendall(raw)
-        self._pending[rid] = method
-        return rid
-
-    def ensure_connected(self, now: float) -> None:
-        if self.connected or now < self._next_retry_at:
-            return
-
-        path = self.configured_path or discover_klipper_socket()
-        if not path:
-            LOG.warning("No Klipper UDS socket found; retrying in %.1fs", self._backoff)
-            self._next_retry_at = now + self._backoff
-            self._backoff = min(5.0, self._backoff * 1.5)
-            return
-
-        try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(3.0)
-            s.connect(path)
-            s.setblocking(False)
-            self.sock = s
-            self.active_path = path
-            self.connected = True
-            self.subscribed = False
-            self.rx_buf.clear()
-            self._pending.clear()
-            self._backoff = 0.5
-            LOG.info("Connected to Klipper UDS: %s", path)
-            self._send_request("info")
-            self._send_request("objects/list")
-        except OSError as exc:
-            LOG.warning("Failed to connect to Klipper UDS %s (%s); retrying in %.1fs", path, exc, self._backoff)
-            self.close()
-            self._next_retry_at = now + self._backoff
-            self._backoff = min(5.0, self._backoff * 1.5)
-
-    def fileno(self) -> Optional[int]:
-        if not self.connected or self.sock is None:
-            return None
-        try:
-            return self.sock.fileno()
-        except OSError:
-            return None
-
-    def drain_readable(self) -> bool:
-        """Read all currently available bytes from the non-blocking UDS socket."""
-        if not self.connected or self.sock is None:
-            return False
-        changed = False
-        try:
-            while True:
-                try:
-                    chunk = self.sock.recv(8192)
-                except BlockingIOError:
-                    break
-                if not chunk:
-                    self._handle_disconnect("EOF from Klipper UDS")
-                    return changed
-                self.rx_buf.extend(chunk)
-        except OSError as exc:
-            self._handle_disconnect(f"recv error: {exc}")
-            return changed
-
-        while b"\x03" in self.rx_buf:
-            idx = self.rx_buf.index(b"\x03")
-            raw = bytes(self.rx_buf[:idx])
-            del self.rx_buf[: idx + 1]
-            if not raw:
-                continue
-            try:
-                msg = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if self._handle_message(msg):
-                changed = True
-        return changed
-
-    def poll(self, timeout: float = 0.0) -> bool:
-        if not self.connected or self.sock is None:
-            return False
-
-        try:
-            rlist, _, _ = select.select([self.sock], [], [], timeout)
-        except (OSError, ValueError):
-            self._handle_disconnect("select error")
-            return False
-
-        if not rlist:
-            return False
-        return self.drain_readable()
-
-    def _handle_disconnect(self, reason: str) -> None:
-        LOG.warning("Klipper UDS disconnected (%s); will reconnect", reason)
-        self.close()
-        self._next_retry_at = time.monotonic() + self._backoff
-        self._backoff = min(5.0, self._backoff * 1.5)
-
-    def _handle_message(self, msg: dict[str, Any]) -> bool:
-        if "error" in msg:
-            LOG.warning("Klipper UDS error response: %s", msg["error"])
-            return False
-
-        if msg.get("method") == "notify_status_update":
-            params = msg.get("params", {})
-            if isinstance(params, dict) and "status" in params:
-                merge_klipper_status(self.status, params["status"])
-                return True
-            return False
-
-        rid = msg.get("id")
-        if rid in self._pending:
-            method = self._pending.pop(rid)
-            result = msg.get("result", {})
-            if method == "info" and isinstance(result, dict):
-                self.info = result
-                if "state" in result:
-                    merge_klipper_status(self.status, {"webhooks": {"state": result["state"]}})
-                LOG.info(
-                    "Klipper info: app=%s state=%s version=%s",
-                    result.get("app", "Klipper"),
-                    result.get("state", "unknown"),
-                    result.get("software_version", "?"),
-                )
-                return True
-
-            if method == "objects/list" and isinstance(result, dict):
-                available = set(result.get("objects", []))
-                self.available_objects = available
-                self.chamber_object, self.chamber_is_heater = detect_chamber_object(available)
-                sub_objects = {
-                    k: v
-                    for k, v in SUBSCRIPTION_SPEC.items()
-                    if k in available and not (self.lite and k in ("motion_report", "toolhead"))
-                }
-                if self.chamber_object:
-                    sub_objects[self.chamber_object] = (
-                        ["temperature", "target"]
-                        if (self.chamber_is_heater or self.chamber_object.startswith("temperature_fan "))
-                        else ["temperature"]
-                    )
-                LOG.info(
-                    "Subscribing to %d Klipper objects (chamber=%s): %s",
-                    len(sub_objects),
-                    self.chamber_object or "none",
-                    sorted(sub_objects),
-                )
-                try:
-                    self._send_request(
-                        "objects/subscribe",
-                        {
-                            "objects": sub_objects,
-                            "response_template": {"method": "notify_status_update"},
-                        },
-                    )
-                except OSError as exc:
-                    self._handle_disconnect(f"subscribe send error: {exc}")
-                return False
-
-            if method == "objects/subscribe" and isinstance(result, dict):
-                if "status" in result:
-                    merge_klipper_status(self.status, result["status"])
-                    self.subscribed = True
-                    return True
-        return False
 
 
 class NonResettingSerial:
@@ -1000,8 +690,8 @@ class NonResettingSerial:
 class BridgeController:
     """Thread-safe shared handle allowing the embedded Web UI to manage the live KNOMI over USB-C."""
 
-    def __init__(self, uds: KlipperUDSClient, ser: Optional[NonResettingSerial], allow_control: bool = True) -> None:
-        self.uds = uds
+    def __init__(self, moonraker: MoonrakerClient, ser: Optional[NonResettingSerial], allow_control: bool = True) -> None:
+        self.moonraker = moonraker
         self.ser = ser
         self.control_enabled = bool(allow_control)
         self.serial_lock = threading.RLock()
@@ -1040,8 +730,16 @@ class BridgeController:
                     self._cached_config = None
                 self._seen_cfg_rev = cr_int
 
-    def get_capabilities(self) -> dict[str, Any]:
-        return self.uds.get_capabilities(self.control_enabled)
+    def get_capabilities(self, snapshot: Optional[PrinterSnapshot] = None) -> dict[str, Any]:
+        if snapshot is None:
+            snapshot = self.moonraker.snapshot()
+        return compute_capabilities(
+            snapshot.available,
+            snapshot.status,
+            control_enabled=self.control_enabled,
+            chamber_obj=snapshot.chamber_object,
+            chamber_is_heater=snapshot.chamber_is_heater,
+        )
 
     def set_control_enabled(self, enabled: bool) -> dict[str, Any]:
         self.control_enabled = bool(enabled)
@@ -1063,7 +761,8 @@ class BridgeController:
 
     def execute_action(self, action_obj: dict[str, Any], notify_display: bool = False) -> dict[str, Any]:
         req_id = int(action_obj.get("id") or 0)
-        caps = self.get_capabilities()
+        snapshot = self.moonraker.snapshot()
+        caps = self.get_capabilities(snapshot)
         script, ok_msg, err_msg = resolve_printer_action(action_obj, caps, self.control_enabled)
         if script is None:
             LOG.warning("Rejected printer action %s: %s", action_obj, err_msg)
@@ -1074,7 +773,7 @@ class BridgeController:
         LOG.info("Executing Klipper action %s -> %s", action_obj.get("act"), script.replace("\n", " ; "))
         if notify_display:
             self._send_action_reply(req_id, True, msg=ok_msg)
-        ok, klipper_err = self.uds.send_gcode(script)
+        ok, klipper_err = self.moonraker.send_gcode(script, snapshot)
         if not ok:
             LOG.warning("Klipper G-code failed (%s): %s", script.replace("\n", " ; "), klipper_err)
             if notify_display:
@@ -1624,9 +1323,18 @@ class BridgeController:
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Read-only Klipper UDS -> KNOMI V2 USB serial telemetry bridge"
+        description="Moonraker -> KNOMI V2 USB serial telemetry bridge"
     )
-    parser.add_argument("--socket", default=None, help="Path to Klipper Unix socket (auto-detected if omitted)")
+    parser.add_argument(
+        "--moonraker-url", default=os.environ.get("KNOMI_MOONRAKER_URL", DEFAULT_MOONRAKER_URL),
+        help=f"Initial Moonraker URL, including port (default: {DEFAULT_MOONRAKER_URL})",
+    )
+    parser.add_argument(
+        "--moonraker-config", type=pathlib.Path, default=DEFAULT_CONFIG_PATH,
+        help="Host file for saved Moonraker settings (default: moonraker.json beside the bridge)",
+    )
+    # Let existing service definitions start until their obsolete socket argument is removed.
+    parser.add_argument("--socket", help=argparse.SUPPRESS)
     parser.add_argument("--serial-port", default=None, help="Serial device path (e.g. /dev/serial/by-path/... or COM7)")
     parser.add_argument(
         "--serial-vid-pid",
@@ -1638,7 +1346,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--lite",
         action="store_true",
-        help="Skip motion_report and toolhead subscriptions to minimize Klipper JSON overhead on low-power hosts",
+        help="Skip motion_report and toolhead queries to minimize Klipper JSON overhead on low-power hosts",
     )
     parser.add_argument("--backlight", type=int, default=None, help="Optional AW9364 backlight override (1..16)")
     parser.add_argument("--web-host", default="0.0.0.0", help="Embedded Config Studio bind host (default: 0.0.0.0)")
@@ -1651,7 +1359,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Read Klipper UDS and print telemetry to stdout without opening any serial port",
+        help="Read Moonraker and print telemetry to stdout without opening any serial port",
     )
     parser.add_argument(
         "--emit-frames",
@@ -1666,11 +1374,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def _quick_state_sig(
     status: dict[str, dict[str, Any]],
-    uds_connected: bool,
+    printer_connected: bool,
     chamber_obj: Optional[str],
     control_enabled: bool,
 ) -> tuple[Any, ...]:
-    if not uds_connected:
+    if not printer_connected:
         return ("offline", "disconnected", "", 0.0, 0.0, None, False, control_enabled)
     ps = status.get("print_stats", {})
     wh = status.get("webhooks", {})
@@ -1719,9 +1427,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _on_signal)
 
-    uds = KlipperUDSClient(args.socket, lite=args.lite)
+    if args.socket is not None:
+        LOG.warning("The legacy --socket option is ignored. Configure Moonraker in Stealth Studio.")
+    active_period = 1.0 / max(args.hz, 0.5)
+    try:
+        moonraker = MoonrakerClient(
+            args.moonraker_url, args.moonraker_config,
+            api_key=os.environ.get("KNOMI_MOONRAKER_API_KEY", ""),
+            poll_period=active_period, lite=args.lite,
+        )
+    except (OSError, ValueError) as exc:
+        LOG.error("Unable to load Moonraker settings: %s", exc)
+        return 2
     ser = None if args.dry_run else NonResettingSerial(args.serial_port, args.serial_vid_pid, args.baud)
-    ctrl = BridgeController(uds, ser, allow_control=not args.read_only)
+    ctrl = BridgeController(moonraker, ser, allow_control=not args.read_only)
 
     web_server = None
     studio_host_url: Optional[str] = None
@@ -1733,14 +1452,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         short_host = socket.gethostname().split(".")[0] or "localhost"
         studio_host_url = f"{short_host}.local:{args.web_port}"
 
-    active_period = 1.0 / max(args.hz, 0.5)
     idle_period = 1.0 / IDLE_TX_HZ
     start_t = time.monotonic()
-    next_tx = start_t
+    next_tx = start_t + 1.0  # Allow the first Moonraker query to finish before sending an offline frame.
     seq = 0
     was_serial_open = False
     last_sent_sig: Optional[tuple[Any, ...]] = None
+    last_snapshot = moonraker.snapshot()
 
+    moonraker.start()
     try:
         while not stop_requested:
             now = time.monotonic()
@@ -1749,7 +1469,6 @@ def main(argv: Optional[list[str]] = None) -> int:
             if args.max_frames > 0 and seq >= args.max_frames:
                 break
 
-            uds.ensure_connected(now)
             if ser is not None and not ctrl.is_flashing:
                 with ctrl.serial_lock:
                     if not ctrl.is_flashing:
@@ -1763,19 +1482,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 continue
 
             rfds: list[int] = []
-            uds_fd = uds.fileno()
-            if uds_fd is not None:
-                rfds.append(uds_fd)
             ser_fd = ser.fileno() if ser is not None else None
             if ser_fd is not None:
                 rfds.append(ser_fd)
 
-            wait_s = max(0.0, next_tx - now)
+            wait_s = min(0.25, max(0.0, next_tx - now))
             needs_pyser_poll = ser is not None and ser.is_open and ser_fd is None
             if needs_pyser_poll:
                 wait_s = min(0.05, wait_s)
-            else:
-                wait_s = min(2.0 if rfds else 0.25, wait_s)
 
             rlist: list[int] = []
             if rfds:
@@ -1785,10 +1499,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                     rlist = []
             elif wait_s > 0:
                 time.sleep(wait_s)
-
-            uds_changed = False
-            if uds_fd is not None and uds_fd in rlist:
-                uds_changed = uds.drain_readable()
 
             if ser is not None and not ctrl.is_flashing:
                 should_read_ser = (ser_fd is not None and ser_fd in rlist) or needs_pyser_poll
@@ -1811,30 +1521,29 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             now = time.monotonic()
             has_prev = ctrl.has_active_preview(now)
+            snapshot = moonraker.snapshot()
+            printer_changed = snapshot is not last_snapshot
+            last_snapshot = snapshot
             quick_sig = (
-                _quick_state_sig(uds.status, uds.connected, uds.chamber_object, ctrl.control_enabled)
-                if (uds_changed or now >= next_tx)
+                _quick_state_sig(snapshot.status, snapshot.connected, snapshot.chamber_object, ctrl.control_enabled)
+                if printer_changed or now >= next_tx
                 else last_sent_sig
             )
-            urgent = (has_prev and (now >= next_tx - 0.5)) or (uds_changed and quick_sig != last_sent_sig)
+            urgent = (has_prev and now >= next_tx - 0.5) or (printer_changed and quick_sig != last_sent_sig)
 
             if now >= next_tx or urgent:
-                if uds.connected and not uds.subscribed and (now - start_t) < 1.0:
-                    next_tx = now + 0.05
-                    continue
-
                 preview = ctrl.active_preview(now) if has_prev else None
                 if preview is not None:
                     candidate = preview
                 else:
-                    caps = ctrl.get_capabilities()
+                    caps = ctrl.get_capabilities(snapshot)
                     send_host = studio_host_url if (studio_host_url and ((seq + 1) <= 3 or (seq + 1) % 5 == 0)) else None
                     candidate = build_telemetry_payload(
-                        uds.status,
+                        snapshot.status,
                         seq=seq + 1,
-                        uds_connected=uds.connected,
+                        printer_connected=snapshot.connected,
                         backlight=args.backlight,
-                        chamber_obj=uds.chamber_object,
+                        chamber_obj=snapshot.chamber_object,
                         caps_mask=caps["mask"],
                         host_url=send_host,
                     )
@@ -1862,7 +1571,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     with ctrl.serial_lock:
                         if ser.is_open:
                             ser.write_frame(frame)
-                    # Adaptive TX pacing: 4 Hz active / 1.25 Hz idle
+                    # Send idle frames less often while keeping the USB link alive.
                     use_fast = (preview is not None) or is_printer_active(candidate)
                     next_tx = now + (active_period if use_fast else idle_period)
                 else:
@@ -1873,7 +1582,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 web_server.server_close()
             except Exception:
                 pass
-        uds.close()
+        moonraker.close()
         if ser is not None:
             with ctrl.serial_lock:
                 ser.close()

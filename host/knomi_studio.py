@@ -698,26 +698,36 @@ class EmbeddedBridgeBackend:
             self._can_flash = bool(find_esptool_cmd())
 
         ser = self.ctrl.ser
-        uds = self.ctrl.uds
+        printer = self.ctrl.moonraker.snapshot()
         return {
             "embedded": True,
             "connected": bool(ser is not None and ser.is_open),
-            "port": ser.active_port if (ser and ser.is_open) else (ser.configured_port or (ser.vid_pid if ser else None)),
+            "port": (ser.active_port if ser.is_open else ser.configured_port or ser.vid_pid) if ser else None,
             "heartbeat": self.ctrl.last_heartbeat,
             "upload": dict(self.ctrl.upload_progress),
             "control_enabled": bool(self.ctrl.control_enabled),
             "can_flash": self._can_flash,
             "flashing": bool(getattr(self.ctrl, "is_flashing", False)),
-            "capabilities": self.ctrl.get_capabilities(),
+            "capabilities": self.ctrl.get_capabilities(printer),
             "klipper": {
-                "connected": uds.connected,
-                "socket": uds.active_path or uds.configured_path,
-                "app": uds.info.get("app", "Klipper"),
-                "hostname": uds.info.get("hostname", ""),
-                "version": uds.info.get("software_version", ""),
-                "telemetry": self.ctrl.last_payload,
+                "connected": printer.connected,
+                "app": printer.info.get("app", "Klipper"),
+                "hostname": printer.info.get("hostname", ""),
+                "version": printer.info.get("software_version", ""),
+                "telemetry": self.ctrl.last_payload if printer.connected else None,
+            },
+            "moonraker": {
+                "url": printer.settings.url,
+                "has_api_key": bool(printer.settings.api_key),
+                "error": printer.error,
             },
         }
+
+    def set_moonraker(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body, dict) or ("api_key" in body and not isinstance(body["api_key"], str)):
+            raise ValueError("Invalid Moonraker settings")
+        printer = self.ctrl.moonraker.configure(body.get("url", ""), body.get("api_key"))
+        return {"url": printer.settings.url, "has_api_key": bool(printer.settings.api_key)}
 
     def start_flash_firmware(self, fw_bytes: bytes, filename: str = "firmware.bin") -> dict[str, Any]:
         return self.ctrl.start_flash_firmware(fw_bytes, filename)
@@ -862,14 +872,14 @@ HTML_PAGE = r"""<!doctype html>
   .row-between { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 
   /* Buttons & Inputs */
-  select, input[type="text"], input[type="number"], button {
+  select, input[type="text"], input[type="number"], input[type="url"], input[type="password"], button {
     font-family: inherit;
     background: var(--panel-2); color: var(--text);
     border: 1px solid var(--border);
     border-radius: 10px; padding: 7px 12px; font-size: 13px;
     outline: none; transition: border-color .15s, background .15s, filter .15s, box-shadow .15s;
   }
-  select:focus, input[type="text"]:focus, input[type="number"]:focus {
+  select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="url"]:focus, input[type="password"]:focus {
     border-color: var(--border-hi);
   }
   button {
@@ -1432,10 +1442,24 @@ HTML_PAGE = r"""<!doctype html>
       <!-- TAB 4: SYSTEM -->
       <div id="paneSystem" class="tab-pane">
         <div class="card" id="klipperBanner" style="display:none;">
-          <div class="sec-title"><span>Klipper Bridge &amp; Safety</span></div>
-          <div id="klipperInfo" style="font-size:13.5px; font-weight:700; margin-bottom:4px;">Klipper UDS: --</div>
+          <div class="sec-title"><span>Moonraker Connection</span></div>
+          <div id="klipperInfo" role="status" style="font-size:13.5px; font-weight:700; margin-bottom:4px;">Connecting to Moonraker…</div>
           <div id="klipperTelem" class="sub-meta" style="margin-bottom:10px;">--</div>
           <div id="capPills" class="row" style="gap:5px; margin-bottom:10px;"></div>
+          <form id="moonrakerForm" onsubmit="saveMoonraker(); return false;">
+            <div class="field">
+              <label for="moonrakerUrl">Moonraker URL / Port</label>
+              <input type="url" id="moonrakerUrl" required spellcheck="false" placeholder="http://127.0.0.1:7125" style="width:min(100%, 290px);" />
+            </div>
+            <div class="field">
+              <label for="moonrakerKey">API Key<span class="field-sub" id="moonrakerKeyState">Optional for trusted clients</span></label>
+              <input type="password" id="moonrakerKey" autocomplete="new-password" style="width:min(100%, 290px);" />
+            </div>
+            <div class="row" style="margin:10px 0; justify-content:flex-end;">
+              <label id="moonrakerClearLabel" hidden><input type="checkbox" id="moonrakerClear" onchange="document.getElementById('moonrakerKey').disabled = this.checked" /> Clear saved key</label>
+              <button type="submit" id="btnMoonrakerSave" class="xs primary">Save Connection</button>
+            </div>
+          </form>
           <div class="field" style="border-top:1px solid rgba(30,37,52,.55); padding-top:12px;">
             <label>Touch Printer Control<span class="field-sub">Allow screen buttons to home, preheat, extrude, and control prints</span></label>
             <label class="switch"><input type="checkbox" id="chkControlEnabled" checked onchange="toggleControlMode(this.checked)" /><span></span></label>
@@ -1499,6 +1523,7 @@ let allPresets = [];
 let allPacks = [];
 let seenJobId = 0;
 let activeJobTimer = null;
+let moonrakerUrlInitialized = false;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1516,6 +1541,30 @@ async function api(path, body) {
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
+}
+
+async function saveMoonraker() {
+  const url = document.getElementById('moonrakerUrl');
+  const key = document.getElementById('moonrakerKey');
+  const clear = document.getElementById('moonrakerClear');
+  const button = document.getElementById('btnMoonrakerSave');
+  const body = {url: url.value.trim()};
+  if (clear.checked) body.api_key = '';
+  else if (key.value.trim()) body.api_key = key.value.trim();
+  button.disabled = true;
+  try {
+    const saved = await api('/api/moonraker', body);
+    url.value = saved.url;
+    key.value = '';
+    key.disabled = false;
+    clear.checked = false;
+    toast('Moonraker settings saved');
+    await pollTelemetry();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function isLightHex(hex) {
@@ -2314,10 +2363,18 @@ function renderTelemetryOnly(s) {
       kp.textContent = 'Klipper offline';
     }
 
+    const moonraker = s.moonraker || {};
+    if (!moonrakerUrlInitialized && moonraker.url) {
+      document.getElementById('moonrakerUrl').value = moonraker.url;
+      moonrakerUrlInitialized = true;
+    }
+    document.getElementById('moonrakerClearLabel').hidden = !moonraker.has_api_key;
+    document.getElementById('moonrakerKeyState').textContent = moonraker.has_api_key
+      ? 'Key saved for this URL' : 'Optional for trusted clients';
     document.getElementById('klipperInfo').textContent =
       k.connected
         ? `Connected (${k.app || 'Klipper'} ${k.version || ''} on ${k.hostname || 'host'})`
-        : `Disconnected (${k.socket || 'searching...'})`;
+        : moonraker.error || 'Connecting to Moonraker…';
     const chmTxt = (t.ct !== undefined)
       ? ` • Chamber ${t.ct}°${t.ctg !== undefined ? '/' + t.ctg + '°C' : 'C'}`
       : '';
@@ -2837,6 +2894,15 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
             try:
                 parsed_url = urllib.parse.urlparse(self.path)
                 route = parsed_url.path
+
+                if route == "/api/moonraker":
+                    if not backend.embedded:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Moonraker settings require embedded bridge mode"})
+                    elif self.headers.get_content_type() != "application/json":
+                        self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Expected application/json"})
+                    else:
+                        self._send_json(HTTPStatus.OK, backend.set_moonraker(self._read_json()))
+                    return
 
                 if route == "/api/firmware/upload":
                     if not hasattr(backend, "start_flash_firmware"):

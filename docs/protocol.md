@@ -48,7 +48,7 @@ Sent at `4–10 Hz` while the host service is running (recommended default: `4 H
 | Field | Type | Required | Units / Values | Klipper Source |
 |---|---|---|---|---|
 | `seq` | uint32 | Yes | Monotonic counter | Host daemon |
-| `st` | string | Yes | `standby`, `printing`, `paused`, `complete`, `cancelled`, `error`, `offline` | `print_stats.state` (or `offline` when Klipper UDS is disconnected) |
+| `st` | string | Yes | `standby`, `printing`, `paused`, `complete`, `cancelled`, `error`, `offline` | `print_stats.state` (or `offline` when Moonraker printer telemetry is unavailable) |
 | `ks` | string | No | `ready`, `startup`, `shutdown`, `error`, `disconnected` | `webhooks.state` |
 | `nt` | float | Yes | °C | `extruder.temperature` |
 | `ntg` | float | Yes | °C (`0` when off) | `extruder.target` |

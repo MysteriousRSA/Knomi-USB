@@ -1,6 +1,6 @@
 # Animated GIFs, Packs & Stealth Studio Guide
 
-Knomi-USB (`v0.9.8`) includes a USB-C animated GIF engine, adaptive light/dark UI contrast, configurable **Idle Dim vs. Sleep**, browser `.bin` firmware updates, and persistent settings — with **zero Wi-Fi** and **zero Moonraker**.
+Knomi-USB (`v0.9.8`) includes a USB-C animated GIF engine, adaptive light/dark UI contrast, configurable **Idle Dim vs. Sleep**, browser `.bin` firmware updates, and persistent settings. The USB host bridge connects to Moonraker for printer telemetry and controls.
 
 ## Storage & Memory Architecture
 
@@ -34,7 +34,7 @@ Open `http://<your-printer>.local:6969` in any browser on your LAN:
 - **GIFs Tab:**
   - LittleFS & PSRAM usage meter, **Restore Defaults** button, **GIF Packs** selector (`Preview` + `Install Pack`), and per-slot `Upload` / `Del` grid.
 - **System Tab:**
-  - Live Klipper/Kalico bridge status, auto-detected capability pills (`Z-TILT`, `QGL`, `MESH`, `CHAMBER`, `FILAMENT`, `EXTRUDE OK`), **Touch Printer Control** safety toggle, browser **Firmware Update (`.bin`)**, maintenance actions (`Reboot`, `Hard Reset (RTS)`, `Factory Reset`), and the copyable `_KNOMI_STATUS` macro snippet.
+  - **Moonraker Connection** settings for the URL, port and optional API key, live printer status, auto-detected capability pills (`Z-TILT`, `QGL`, `MESH`, `CHAMBER`, `FILAMENT`, `EXTRUDE OK`), **Touch Printer Control** safety toggle, browser **Firmware Update (`.bin`)**, maintenance actions (`Reboot`, `Hard Reset (RTS)`, `Factory Reset`), and the copyable `_KNOMI_STATUS` macro snippet.
 
 ---
 

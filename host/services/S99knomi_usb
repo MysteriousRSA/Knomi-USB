@@ -1,10 +1,9 @@
 #!/bin/sh
 # SysV / BusyBox init script for rooted Creality K1 Max (/etc/init.d/S99knomi_usb)
-# Place knomi_usb_bridge.py under /usr/data/knomi-usb/
+# Place the host Python modules under /usr/data/knomi-usb/
 
 DAEMON="/usr/bin/python3"
 SCRIPT="/usr/data/knomi-usb/knomi_usb_bridge.py"
-SOCKET="/tmp/klippy_uds"
 VIDPID="1a86:7522"
 PIDFILE="/var/run/knomi_usb_bridge.pid"
 LOGFILE="/tmp/knomi_usb_bridge.log"
@@ -15,7 +14,7 @@ start() {
         echo "Already running (pid $(cat "$PIDFILE"))"
         return 0
     fi
-    "$DAEMON" "$SCRIPT" --socket "$SOCKET" --serial-vid-pid "$VIDPID" --hz 4 --web-host 0.0.0.0 --web-port 6969 >>"$LOGFILE" 2>&1 &
+    "$DAEMON" "$SCRIPT" --serial-vid-pid "$VIDPID" --hz 4 --web-host 0.0.0.0 --web-port 6969 >>"$LOGFILE" 2>&1 &
     echo $! > "$PIDFILE"
 }
 

@@ -27,7 +27,8 @@ Knomi-USB/
 │       ├── ui_menu.*          # Temp Dial, Extrude, Move & Level, Settings & Overlays
 │       └── ui_assets.{h,c}    # Generated 4× supersampled alpha masks (icons, visor, sectors)
 ├── host/                      # Pure Python 3 stdlib Linux daemon & CLI tools
-│   ├── knomi_usb_bridge.py    # Klipper UDS bridge, @K1A safety allowlist, embedded server
+│   ├── knomi_usb_bridge.py    # USB bridge, @K1A safety allowlist, embedded server
+│   ├── knomi_moonraker.py     # Moonraker HTTP client and connection settings
 │   ├── knomi_studio.py        # Embedded/standalone Stealth Studio Web UI + preset store
 │   ├── knomi_gifs.py          # USB-C CLI & client library for GIF/config management
 │   ├── generate_default_gifs.py # Procedural generator for default Stealth Visor GIF pack

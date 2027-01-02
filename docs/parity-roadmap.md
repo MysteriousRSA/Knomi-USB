@@ -1,6 +1,6 @@
 # Knomi-USB Stock Feature Parity Roadmap (`v0.5.0` -> `v1.0.0`)
 
-This roadmap brings **Knomi-USB** to full feature parity with the stock BigTreeTech KNOMI V2 firmware while keeping **zero Wi-Fi, zero Moonraker, direct Klipper/Kalico Unix socket telemetry, USB-C reliability, and the embedded Config Studio (`:6969`)**.
+This roadmap brings **Knomi-USB** to full feature parity with the stock BigTreeTech KNOMI V2 firmware while keeping **wired USB-C on the display and the embedded Config Studio (`:6969`)**.
 
 ## Phase 1 (`v0.5.0`) — Bidirectional Touch Protocol & Opt-In Klipper Control Bridge
 - Native rotation-aware `CST816S` LVGL pointer input (`lv_indev_drv_t`) + 4-way swipe gestures (`Left`, `Right`, `Up`, `Down`).

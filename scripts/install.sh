@@ -5,7 +5,7 @@
 # Usage:
 #   bash scripts/install.sh
 #   bash scripts/install.sh --port 6969 --dir "$HOME/knomi-usb" --read-only
-#   bash scripts/install.sh --socket /home/pi/printer_data/comms/klippy.sock --hz 4
+#   bash scripts/install.sh --moonraker-url http://printer.local:7125 --hz 4
 #   bash scripts/install.sh --uninstall
 #   bash scripts/install.sh --uninstall --purge
 set -euo pipefail
@@ -15,7 +15,7 @@ INSTALL_DIR="${KNOMI_INSTALL_DIR:-$HOME/knomi-usb}"
 WEB_PORT="${KNOMI_WEB_PORT:-6969}"
 WEB_HOST="${KNOMI_WEB_HOST:-0.0.0.0}"
 VID_PID="${KNOMI_VID_PID:-1a86:7522}"
-KLIPPER_SOCKET="${KNOMI_SOCKET:-}"
+MOONRAKER_URL="${KNOMI_MOONRAKER_URL:-http://127.0.0.1:7125}"
 TELEM_HZ="${KNOMI_HZ:-2}"
 READ_ONLY=0
 LITE_MODE=0
@@ -34,9 +34,9 @@ Options:
   --port <num>        Config Studio Web UI port (default: 6969)
   --host <addr>       Config Studio bind address (default: 0.0.0.0)
   --vid-pid <id>      KNOMI V2 USB VID:PID (default: 1a86:7522)
-  --socket <path>     Explicit Klipper Unix socket path (default: auto-detect)
+  --moonraker-url <url>  Initial Moonraker URL and port (default: http://127.0.0.1:7125)
   --hz <num>          Active telemetry update rate in Hz (default: 2)
-  --lite              Skip motion_report/toolhead subscriptions for low-power hosts
+  --lite              Skip motion_report/toolhead queries for low-power hosts
   --headless          Disable embedded Config Studio Web UI (--web-port 0)
   --read-only         Disable touchscreen Klipper G-code control (monitor-only mode)
   --skip-apt          Skip installing optional python3-pil via apt
@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
     --port)      WEB_PORT="$2"; shift 2 ;;
     --host)      WEB_HOST="$2"; shift 2 ;;
     --vid-pid)   VID_PID="$2"; shift 2 ;;
-    --socket)    KLIPPER_SOCKET="$2"; shift 2 ;;
+    --moonraker-url) MOONRAKER_URL="$2"; shift 2 ;;
     --hz)        TELEM_HZ="$2"; shift 2 ;;
     --lite)      LITE_MODE=1; shift ;;
     --headless)  HEADLESS=1; WEB_PORT=0; shift ;;
@@ -98,11 +98,6 @@ else
 fi
 echo "    USB VID:PID: ${VID_PID}"
 echo "    Rate:        ${TELEM_HZ} Hz"
-if [[ -n "$KLIPPER_SOCKET" ]]; then
-  echo "    Socket:      ${KLIPPER_SOCKET}"
-else
-  echo "    Socket:      auto-detect"
-fi
 echo "    Control:     $([[ "$READ_ONLY" -eq 1 ]] && echo 'Read-only (monitor only)' || echo 'Enabled (allowlisted touch controls)')"
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -151,8 +146,11 @@ else
 fi
 
 echo "==> Installing host bridge, Config Studio, and GIF packs into ${INSTALL_DIR}..."
+MOONRAKER_URL="$(PYTHONPATH="$SRC_HOST_DIR" python3 -c \
+  'from knomi_moonraker import normalize_url; import sys; print(normalize_url(sys.argv[1]))' "$MOONRAKER_URL")"
+echo "    Initial Moonraker URL: ${MOONRAKER_URL}"
 mkdir -p "${INSTALL_DIR}/default_gifs"
-for f in knomi_usb_bridge.py knomi_studio.py knomi_gifs.py generate_default_gifs.py test_bridge.py; do
+for f in knomi_usb_bridge.py knomi_moonraker.py knomi_studio.py knomi_gifs.py generate_default_gifs.py test_bridge.py test_moonraker.py; do
   if [[ -f "${SRC_HOST_DIR}/${f}" ]]; then
     cp -f "${SRC_HOST_DIR}/${f}" "${INSTALL_DIR}/"
   fi
@@ -183,9 +181,6 @@ echo "==> Running host self-tests..."
 python3 -m unittest discover -s "${INSTALL_DIR}" -v
 
 EXTRA_FLAGS="--hz ${TELEM_HZ}"
-if [[ -n "$KLIPPER_SOCKET" ]]; then
-  EXTRA_FLAGS="${EXTRA_FLAGS} --socket ${KLIPPER_SOCKET}"
-fi
 if [[ "$READ_ONLY" -eq 1 ]]; then
   EXTRA_FLAGS="${EXTRA_FLAGS} --read-only"
 fi
@@ -194,19 +189,21 @@ if [[ "$LITE_MODE" -eq 1 ]]; then
 fi
 
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}"
+# Escape systemd specifiers and environment expansion in the URL.
+UNIT_MOONRAKER_URL="${MOONRAKER_URL//%/%%}"
+UNIT_MOONRAKER_URL="${UNIT_MOONRAKER_URL//\$/\$\$}"
 echo "==> Installing systemd service ${SERVICE_FILE}..."
 sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
-Description=Knomi-USB Klipper UDS Telemetry Bridge & Config Studio
-After=network.target klipper.service
-Wants=klipper.service
+Description=Knomi-USB Moonraker Telemetry Bridge & Config Studio
+After=network.target
 
 [Service]
 Type=simple
 User=${RUN_USER}
 Group=${RUN_GROUP}
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=/usr/bin/python3 -u ${INSTALL_DIR}/knomi_usb_bridge.py --serial-vid-pid ${VID_PID} --web-host ${WEB_HOST} --web-port ${WEB_PORT} ${EXTRA_FLAGS}
+ExecStart=/usr/bin/python3 -u ${INSTALL_DIR}/knomi_usb_bridge.py --moonraker-url "${UNIT_MOONRAKER_URL}" --serial-vid-pid ${VID_PID} --web-host ${WEB_HOST} --web-port ${WEB_PORT} ${EXTRA_FLAGS}
 Restart=always
 RestartSec=2
 TimeoutStopSec=5

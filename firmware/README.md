@@ -1,6 +1,6 @@
 # Firmware (KNOMI V2 Wired Telemetry — `v0.9.8`)
 
-Custom **ESP32-S3R8** wired-USB telemetry and touch-control firmware (PlatformIO, `espressif32@6.4.0`, Arduino framework, `lvgl@8.3.11`, `TFT_eSPI@2.5.0`, `ArduinoJson@^6.21.5`, `-O2`) — zero Wi-Fi, zero Moonraker, zero OTA webserver.
+Custom **ESP32-S3R8** wired-USB telemetry and touch-control firmware (PlatformIO, `espressif32@6.4.0`, Arduino framework, `lvgl@8.3.11`, `TFT_eSPI@2.5.0`, `ArduinoJson@^6.21.5`, `-O2`). The display receives printer telemetry from the USB host bridge.
 
 ## Key Hardware Notes
 

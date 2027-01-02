@@ -14,18 +14,16 @@ from knomi_usb_bridge import (
     CAP_CHAMBER_HEATER,
     CAP_CONTROL_ENABLED,
     CAP_ZTILT,
-    KlipperUDSClient,
     build_telemetry_payload,
     compute_capabilities,
     crc16_ccitt,
-    detect_chamber_object,
     encode_frame,
     is_printer_active,
-    merge_klipper_status,
     resolve_printer_action,
     shorten_print_filename,
     validate_esp32s3_firmware_bin,
 )
+from knomi_moonraker import detect_chamber_object
 from knomi_gifs import (
     HAS_PIL,
     encode_cmd_frame,
@@ -72,31 +70,18 @@ class BridgeTests(unittest.TestCase):
         # Standard CRC-16/CCITT-FALSE check value for ASCII "123456789" is 0x29B1
         self.assertEqual(crc16_ccitt(b"123456789"), 0x29B1)
 
-    def test_incremental_merge_and_float_dust_clamping(self) -> None:
-        cache: dict = {}
-        merge_klipper_status(
-            cache,
-            {
-                "extruder": {"temperature": 30.51, "target": 0.0},
-                "heater_bed": {"temperature": 32.25, "target": 0.0},
-                "print_stats": {"state": "cancelled", "filament_used": 12154.45},
-                "display_status": {"progress": 0.0},
-                "virtual_sdcard": {"progress": 0.42},
-                "motion_report": {"live_velocity": 2.84217e-14, "live_extruder_velocity": -0.01},
-                "toolhead": {"max_accel": 2000.0},
-                "webhooks": {"state": "ready"},
-            },
-        )
-        # Incremental update modifies only nozzle temp and extruder velocity
-        merge_klipper_status(
-            cache,
-            {
-                "extruder": {"temperature": 215.14, "target": 220.0},
-                "motion_report": {"live_extruder_velocity": -35.02},
-            },
-        )
-
-        p = build_telemetry_payload(cache, seq=7, uds_connected=True)
+    def test_float_dust_clamping(self) -> None:
+        status = {
+            "extruder": {"temperature": 215.14, "target": 220.0},
+            "heater_bed": {"temperature": 32.25, "target": 0.0},
+            "print_stats": {"state": "cancelled", "filament_used": 12154.45},
+            "display_status": {"progress": 0.0},
+            "virtual_sdcard": {"progress": 0.42},
+            "motion_report": {"live_velocity": 2.84217e-14, "live_extruder_velocity": -35.02},
+            "toolhead": {"max_accel": 2000.0},
+            "webhooks": {"state": "ready"},
+        }
+        p = build_telemetry_payload(status, seq=7, printer_connected=True)
         self.assertEqual(p["seq"], 7)
         self.assertEqual(p["st"], "cancelled")
         self.assertEqual(p["ks"], "ready")
@@ -113,7 +98,7 @@ class BridgeTests(unittest.TestCase):
             "display_status": {"progress": 0.67},
             "virtual_sdcard": {"progress": 0.42},
         }
-        p = build_telemetry_payload(cache, seq=2, uds_connected=True)
+        p = build_telemetry_payload(cache, seq=2, printer_connected=True)
         self.assertEqual(p["pr"], 0.67)
 
     def test_idle_extruder_residual_is_clamped(self) -> None:
@@ -123,15 +108,15 @@ class BridgeTests(unittest.TestCase):
             "motion_report": {"live_velocity": 0.0, "live_extruder_velocity": 0.174},
             "webhooks": {"state": "ready"},
         }
-        p = build_telemetry_payload(cache, seq=4, uds_connected=True)
+        p = build_telemetry_payload(cache, seq=4, printer_connected=True)
         self.assertEqual(p["ev"], 0.0)
 
-    def test_offline_state_when_uds_disconnected(self) -> None:
+    def test_offline_state_when_printer_disconnected(self) -> None:
         cache = {
             "print_stats": {"state": "printing"},
             "webhooks": {"state": "ready"},
         }
-        p = build_telemetry_payload(cache, seq=3, uds_connected=False)
+        p = build_telemetry_payload(cache, seq=3, printer_connected=False)
         self.assertEqual(p["st"], "offline")
         self.assertEqual(p["ks"], "disconnected")
         # Round-trip JSON check
@@ -147,7 +132,7 @@ class BridgeTests(unittest.TestCase):
             "webhooks": {"state": "ready"},
             "gcode_macro _KNOMI_STATUS": {"homing": True, "probing": False, "qgling": False},
         }
-        p = build_telemetry_payload(cache, seq=9, uds_connected=True)
+        p = build_telemetry_payload(cache, seq=9, printer_connected=True)
         self.assertEqual(p.get("act"), "homing")
 
     def test_gif_c_array_extraction_and_slot_aliases(self) -> None:
@@ -288,7 +273,7 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(caps["mask"] & CAP_CAN_EXTRUDE)
         self.assertTrue(caps["mask"] & CAP_CHAMBER_HEATER)
 
-        p = build_telemetry_payload(status, seq=11, uds_connected=True, chamber_obj=chm_obj, caps_mask=caps["mask"])
+        p = build_telemetry_payload(status, seq=11, printer_connected=True, chamber_obj=chm_obj, caps_mask=caps["mask"])
         self.assertEqual(p["ct"], 44.3)
         self.assertEqual(p["ctg"], 50.0)
         self.assertEqual(p["caps"], caps["mask"])
@@ -364,7 +349,7 @@ class BridgeTests(unittest.TestCase):
             "fan": {"speed": 0.8},
             "webhooks": {"state": "ready"},
         }
-        p = build_telemetry_payload(status, seq=1, uds_connected=True, host_url="kevin.local:6969")
+        p = build_telemetry_payload(status, seq=1, printer_connected=True, host_url="kevin.local:6969")
         self.assertEqual(p["fn"], "benchy_test")
         self.assertEqual(p["et"], 600)
         self.assertEqual(p["rem"], 600)
@@ -453,35 +438,6 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(cs["complete_sec"], 7200)
         cs_code = encode_share_code("Complete Timeout", {"accent": "#C02F30", "complete_sec": 300})
         self.assertEqual(decode_share_payload(cs_code)["config"]["complete_sec"], 300)
-
-    def test_lite_subscription_omits_motion_and_toolhead(self) -> None:
-        sent: list[tuple[str, object]] = []
-        cli = KlipperUDSClient("/tmp/unused.sock", lite=True)
-        cli._pending[1] = "objects/list"
-        cli._send_request = lambda method, params=None: sent.append((method, params)) or 2  # type: ignore[method-assign]
-        cli._handle_message(
-            {
-                "id": 1,
-                "result": {
-                    "objects": [
-                        "extruder",
-                        "heater_bed",
-                        "print_stats",
-                        "motion_report",
-                        "toolhead",
-                        "webhooks",
-                    ]
-                },
-            }
-        )
-        self.assertEqual(len(sent), 1)
-        method, params = sent[0]
-        self.assertEqual(method, "objects/subscribe")
-        assert isinstance(params, dict)
-        objs = params["objects"]
-        self.assertIn("extruder", objs)
-        self.assertNotIn("motion_report", objs)
-        self.assertNotIn("toolhead", objs)
 
     def test_isolated_gif_normalization(self) -> None:
         default_standby = (pathlib.Path(__file__).resolve().parent / "default_gifs" / "standby.gif").read_bytes()

@@ -1,5 +1,7 @@
 # Feasibility Investigation & Implementation Plan
 
+> Historical design notes for the original Unix socket bridge. The host now uses Moonraker for printer communication.
+
 ## Feasibility Verdict
 
 **Feasible — recommended path confirmed.** A broken `ANT2` MHF Wi-Fi antenna connector only disables RF; the **ESP32-S3R8**, **CH340K USB-to-UART bridge**, **GC9A01 display**, **CST816S touch**, **LIS2DW12 IMU**, and **5 V power stages** are independent of Wi-Fi.

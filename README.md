@@ -2,10 +2,10 @@
 
 ![Version](https://img.shields.io/badge/version-v0.9.8-c02f30)
 ![Hardware](https://img.shields.io/badge/hardware-BTT%20KNOMI%20V2-1f2937)
-![Klipper](https://img.shields.io/badge/klipper%20%2F%20kalico-zero%20moonraker-2563eb)
+![Klipper](https://img.shields.io/badge/klipper%20%2F%20kalico-moonraker-2563eb)
 ![License](https://img.shields.io/badge/license-MIT-22c55e)
 
-Wired USB-C telemetry display, touchscreen controller, and browser **Stealth Studio** Web UI for the **BigTreeTech KNOMI V2** (`ESP32-S3R8` + `CH340K` + `GC9A01` 240×240 IPS + `AW9364` + `CST816S`) running directly against **Klipper / Kalico** over its local Unix domain socket — **zero Wi-Fi** and **zero Moonraker required**.
+Wired USB-C telemetry display, touchscreen controller, and browser **Stealth Studio** Web UI for the **BigTreeTech KNOMI V2** (`ESP32-S3R8` + `CH340K` + `GC9A01` 240×240 IPS + `AW9364` + `CST816S`) for **Klipper / Kalico** printers running **Moonraker**. The display connects to the host bridge over USB-C.
 
 > **Disclaimer:** Knomi-USB is an independent, unofficial community open-source project. It is not affiliated with, endorsed by, or supported by BigTreeTech / BIQU. All included default artwork and animations are original MIT-licensed assets.
 
@@ -13,7 +13,7 @@ Wired USB-C telemetry display, touchscreen controller, and browser **Stealth Stu
 
 ## Highlights
 
-- **Zero Wi-Fi / Zero Moonraker:** Connects directly to Klipper/Kalico's Unix domain socket (`/tmp/klippy_uds` or `~/printer_data/comms/klippy.sock`) and streams CRC-16 framed telemetry over USB-C (`CH340K` @ 115200 baud).
+- **Moonraker API:** The host bridge reads printer telemetry and sends allowlisted touchscreen commands through Moonraker. It streams CRC-16 framed telemetry to the display over USB-C (`CH340K` @ 115200 baud).
 - **Rescues Damaged-Antenna Boards:** Works reliably even if the `ANT2` MHF Wi-Fi antenna connector is broken.
 - **AB-1 Stealth Ring Touch UI (6 Pages):** Responsive `400 kHz` I2C / `100 Hz` `CST816S` touch (`20 px` instant in-flight swipes) with bezel-safe `R <= 90 px` touch targets:
   - **Home:** Animated Stealth Visor eyes (or custom GIF), Heating gauge, and 360° Printing gauge
@@ -28,7 +28,7 @@ Wired USB-C telemetry display, touchscreen controller, and browser **Stealth Stu
   - **Appearance:** Theme colors (**Primary**, **Secondary**, **Values**, **Background**) with adaptive light/dark contrast + save/share presets (`KNOMI1:` codes, URLs, `.json`)
   - **Display:** Backlight, Stale level, Idle Timeout + **Dim vs. Sleep**, Rotation, GIF toggles, and PLA/PETG/ABS presets
   - **GIFs:** `6.875 MB` LittleFS + `8 MB` OPI PSRAM manager with auto-optimizing `.gif` / `.c` uploads, **Restore Defaults**, and selectable **GIF Packs** (lightweight **Stealth Visor** default + optional **Boykisser Dark** pack)
-  - **System:** Klipper bridge status, Touch Printer Control toggle, browser **`.bin` Firmware Updater**, Reboot / Hard Reset (RTS) / Factory Reset, and `_KNOMI_STATUS` macro helper
+  - **System:** Moonraker URL, port, API key and connection status, Touch Printer Control toggle, browser **`.bin` Firmware Updater**, Reboot / Hard Reset (RTS) / Factory Reset, and `_KNOMI_STATUS` macro helper
 - **Print-Safe & Reliable 24/7:** Non-resetting serial open (`DTR=False`, `RTS=False`, `-hupcl`), `10 s` hardware watchdog, in-RAM GIF slot cache, `>3 s` explicit `STALE` indicator with instant recovery, and adaptive `0.5 Hz` idle / `2 Hz` active link pacing (configurable with `--hz` and `--lite`).
 
 ---
@@ -72,7 +72,7 @@ bash scripts/install.sh
 curl -fsSL https://raw.githubusercontent.com/MysteriousRSA/Knomi-USB/main/scripts/install.sh | bash
 ```
 
-Re-run `bash scripts/install.sh` anytime to update host files & GIF packs and restart `knomi-usb.service`.
+Re-run `bash scripts/install.sh` from the updated checkout to migrate an existing installation. The Moonraker migration is a host update and works with existing Knomi-USB firmware.
 
 #### Installer Options
 
@@ -82,9 +82,9 @@ Re-run `bash scripts/install.sh` anytime to update host files & GIF packs and re
 | `--port <num>` | `6969` | Port for embedded Stealth Studio Web UI |
 | `--host <addr>` | `0.0.0.0` | Web UI bind address |
 | `--vid-pid <id>` | `1a86:7522` | KNOMI V2 USB `CH340K` VID:PID (avoids touching other `1a86:7523` devices) |
-| `--socket <path>` | *(auto-detect)* | Explicit Klipper Unix socket path |
+| `--moonraker-url <url>` | `http://127.0.0.1:7125` | Initial Moonraker URL with port |
 | `--hz <num>` | `2` | Active telemetry update rate (Hz) |
-| `--lite` | *(off)* | Skip `motion_report` & `toolhead` subscriptions for ultra-low-power hosts |
+| `--lite` | *(off)* | Skip `motion_report` & `toolhead` queries for ultra-low-power hosts |
 | `--headless` | *(off)* | Disable embedded Config Studio Web UI (`--web-port 0`) for minimal RAM |
 | `--read-only` | *(control enabled)* | Monitor-only mode (disables touchscreen Klipper G-code control) |
 | `--skip-apt` | — | Skip optional `python3-pil` install |
@@ -95,6 +95,8 @@ Re-run `bash scripts/install.sh` anytime to update host files & GIF packs and re
 ```text
 http://<your-printer-hostname>.local:6969
 ```
+
+Under **System → Moonraker Connection**, enter the base URL including the port (for example, `http://127.0.0.1:7125` for Moonraker on the same host). Enter the API key if Moonraker requires it, then select **Save Connection**. Studio reconnects automatically and shows the printer status.
 
 ---
 
@@ -128,7 +130,7 @@ See [`docs/parity-roadmap.md`](docs/parity-roadmap.md) for the full breakdown (`
 ## Credits & Acknowledgments
 
 - **[BigTreeTech / BIQU (`bigtreetech/KNOMI`)](https://github.com/bigtreetech/KNOMI)** — Hardware design of the KNOMI V2 (`ESP32-S3R8` + `GC9A01` + `AW9364` + `CST816S`), public pinout/schematic documentation, and inspiration for the circular toolhead display experience. *(Knomi-USB is independent and not affiliated with or endorsed by BigTreeTech.)*
-- **[Klipper](https://github.com/Klipper3d/klipper)** & **[Kalico](https://github.com/KalicoCrew/kalico)** — 3D printer firmware and local Unix domain socket JSON-RPC API enabling zero-Moonraker telemetry.
+- **[Klipper](https://github.com/Klipper3d/klipper)** & **[Kalico](https://github.com/KalicoCrew/kalico)** — 3D printer firmware supported through the [Moonraker API](https://moonraker.readthedocs.io/en/stable/external_api/printer/).
 - **[CrealityOfficial / `K1_Series_Klipper`](https://github.com/CrealityOfficial/K1_Series_Klipper)** — Reference for Buildroot / K1 Max Klipper socket compatibility.
 - **[LVGL (v8.3.11)](https://github.com/lvgl/lvgl)** — Embedded graphics library and built-in `gifdec` animated GIF decoder.
 - **[TFT_eSPI](https://github.com/Bodmer/TFT_eSPI)** by Bodmer — High-speed SPI display driver for the `GC9A01` 240×240 round IPS panel.

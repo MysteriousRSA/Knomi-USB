@@ -18,6 +18,8 @@ backups/
 *_full_16MB.bin
 klippy.log
 presets.json
+moonraker.json
+.moonraker-*
 *.local.*
 .env
 

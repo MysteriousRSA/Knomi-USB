@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 LOG = logging.getLogger("knomi_usb_bridge")
 DEFAULT_MOONRAKER_URL = "http://127.0.0.1:7125"
 DEFAULT_CONFIG_PATH = pathlib.Path(__file__).resolve().with_name("moonraker.json")
+KLIPPY_RECOVERY_STATES = {"shutdown", "error", "disconnected"}
 
 OBJECT_FIELDS: dict[str, Optional[list[str]]] = {
     "extruder": ["temperature", "target", "can_extrude"],
@@ -97,9 +98,26 @@ class PrinterSnapshot:
     def connected(self) -> bool:
         return bool(self.status)
 
+    @property
+    def klippy_state(self) -> str:
+        state = self.info.get("state")
+        return state if isinstance(state, str) else "unknown"
+
+    @property
+    def can_recover(self) -> bool:
+        return self.klippy_state in KLIPPY_RECOVERY_STATES
+
 
 class MoonrakerError(Exception):
-    pass
+    def __init__(self, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class KlippyNotReady(MoonrakerError):
+    def __init__(self, info: dict[str, Any]) -> None:
+        super().__init__(f"Klipper is {info['state']}")
+        self.info = info
 
 
 class MoonrakerHTTP:
@@ -130,7 +148,7 @@ class MoonrakerHTTP:
                 if response.status in (401, 403):
                     raise MoonrakerError(f"Moonraker authentication failed (HTTP {response.status})")
                 if not 200 <= response.status < 300:
-                    raise MoonrakerError(f"Moonraker returned HTTP {response.status}")
+                    raise MoonrakerError(f"Moonraker returned HTTP {response.status}", response.status)
                 limit = 256 * 1024
                 raw = response.read(limit + 1)
                 if len(raw) > limit:
@@ -145,6 +163,24 @@ class MoonrakerHTTP:
         if not isinstance(data, dict) or "result" not in data or "error" in data:
             raise MoonrakerError("Invalid Moonraker response")
         return data["result"]
+
+    def klippy_info(self) -> dict[str, Any]:
+        # Printer info is authoritative when Klippy is reachable. Moonraker's
+        # server info can still identify a disconnected Klippy instance.
+        try:
+            info = self.request("/printer/info")
+        except MoonrakerError as exc:
+            if exc.status != 503:
+                raise
+            self.close()
+            server = self.request("/server/info")
+            if (isinstance(server, dict) and server.get("klippy_connected") is False
+                and server.get("klippy_state") == "disconnected"):
+                return {"state": "disconnected"}
+            raise
+        if not isinstance(info, dict) or info.get("state") not in ("ready", "startup", "error", "shutdown"):
+            raise MoonrakerError("Invalid Klipper state")
+        return info
 
 
 class MoonrakerClient:
@@ -213,6 +249,36 @@ class MoonrakerClient:
             return False, "MOONRAKER CONNECTION CHANGED"
         return self._send_command(current.settings, "/printer/emergency_stop", {}, 3.0)
 
+    def recover_klipper(self, snapshot: PrinterSnapshot, *, restart_service: bool) -> tuple[bool, str]:
+        settings = snapshot.settings
+        if settings is not self.snapshot().settings:
+            return False, "Moonraker connection changed"
+        try:
+            with closing(MoonrakerHTTP(settings, 5.0)) as http:
+                path, body = "/printer/firmware_restart", {}
+                if restart_service:
+                    result = http.request("/machine/system_info")
+                    system = result.get("system_info") if isinstance(result, dict) else None
+                    instances = system.get("instance_ids") if isinstance(system, dict) else None
+                    services = system.get("available_services") if isinstance(system, dict) else None
+                    service = instances.get("klipper") if isinstance(instances, dict) else None
+                    if not isinstance(service, str) or not isinstance(services, list) or service not in services:
+                        return False, "Moonraker could not identify a restartable Klipper service"
+                    path, body = "/machine/services/restart", {"service": service}
+
+                state = http.klippy_info()["state"]
+                if state not in KLIPPY_RECOVERY_STATES:
+                    return False, f"Klipper is {state}. Recovery skipped."
+                if state == "disconnected" and not restart_service:
+                    return False, "Klipper is disconnected. Hold to restart the service."
+                if settings is not self.snapshot().settings:
+                    return False, "Moonraker connection changed"
+                if http.request(path, body) != "ok":
+                    return False, "INVALID MOONRAKER REPLY"
+        except MoonrakerError as exc:
+            return False, str(exc)
+        return True, ""
+
     @staticmethod
     def _send_command(
         settings: MoonrakerSettings, path: str, body: dict[str, Any], timeout: float,
@@ -246,9 +312,9 @@ class MoonrakerClient:
                     info, available = previous.info, previous.available
                     chamber, is_heater = previous.chamber_object, previous.chamber_is_heater
                 else:
-                    info = http.request("/printer/info")
-                    if not isinstance(info, dict) or info.get("state") != "ready":
-                        raise MoonrakerError("Klipper is not ready")
+                    info = http.klippy_info()
+                    if info["state"] != "ready":
+                        raise KlippyNotReady(info)
                     result = http.request("/printer/objects/list")
                     names = result.get("objects") if isinstance(result, dict) else None
                     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
@@ -268,9 +334,14 @@ class MoonrakerClient:
                 status = result.get("status") if isinstance(result, dict) else None
                 if not isinstance(status, dict) or not status or not all(isinstance(v, dict) for v in status.values()):
                     raise MoonrakerError("Invalid Moonraker printer status")
-                if status.get("webhooks", {}).get("state", "ready") != "ready":
-                    raise MoonrakerError("Klipper is not ready")
+                state = status.get("webhooks", {}).get("state", "ready")
+                if state != "ready":
+                    raise KlippyNotReady({**info, "state": state})
                 snapshot = PrinterSnapshot(settings, status, info, available, chamber, is_heater)
+                delay = self.poll_period
+                retry_delay = 0.5
+            except KlippyNotReady as exc:
+                snapshot = PrinterSnapshot(settings, info=exc.info, error=str(exc))
                 delay = self.poll_period
                 retry_delay = 0.5
             except MoonrakerError as exc:

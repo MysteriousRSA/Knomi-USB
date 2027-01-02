@@ -29,6 +29,7 @@ class Printer:
         self.resume_script = Event()
         self.resume_script.set()
         self.stopped = Event()
+        self.restarts = []
 
     def snapshot(self):
         return self.state
@@ -40,6 +41,10 @@ class Printer:
 
     def emergency_stop(self, snapshot):
         self.stopped.set()
+        return True, ""
+
+    def recover_klipper(self, snapshot, *, restart_service):
+        self.restarts.append(restart_service)
         return True, ""
 
 
@@ -114,6 +119,19 @@ class HbbTests(unittest.TestCase):
         self.key(4, "release", "press")
         self.assertEqual(self.hbb.snapshot()["message"], "Printer control is read-only")
         self.assertFalse(self.printer.stopped.is_set())
+
+    def test_holding_the_press_that_caused_shutdown_never_restarts_klipper(self):
+        self.key(4, "press")
+        self.assertTrue(self.printer.stopped.wait(1))
+        self.wait_for_message("Emergency stop")
+        self.printer.state = replace(self.printer.state, status={}, info={"state": "shutdown"})
+        self.key(4, "hold", "release")
+        self.assertEqual(self.printer.restarts, [])
+
+        self.bridge.set_control_enabled(False)
+        self.key(4, "press", "hold", "release")
+        self.assertEqual(self.hbb.snapshot()["message"], "Printer control is read-only")
+        self.assertEqual(self.printer.restarts, [])
 
     def test_release_after_link_timeout_or_binding_change_is_ignored(self):
         self.key(1, "press")

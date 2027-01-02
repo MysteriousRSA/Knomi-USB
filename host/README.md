@@ -54,12 +54,14 @@ Install the [HBB Fe firmware](../firmware/hbb/README.md), then plug it into the 
 
 Open **HBB** in the embedded Studio to change press and hold actions. Bindings are saved in `hbb.json` beside the bridge. A button with a hold action runs its tap action on release if you let go before 0.75 seconds. The software emergency stop runs on press and requires the bridge and Moonraker connection. **System → Printer Control** governs HBB and display actions together.
 
+When Klipper reports a shutdown or error, tap the emergency stop key to request a firmware restart or hold it for 0.75 seconds to restart the Klipper service. Hold also works if Moonraker reports that the Klipper service is disconnected. Use a fresh press after the shutdown to recover.
+
 | Key | Press / tap | Hold |
 | --- | --- | --- |
 | 1 | Home X/Y | Home all axes |
 | 2 | Z tilt, homing first if needed | Disable motors |
 | 3 | Extrude 50 mm | Retract 50 mm |
-| 4 | Emergency stop | |
+| 4 | Emergency stop, or firmware restart after shutdown or error | Restart the Klipper service when down |
 | 5 | Pause or resume | Cancel while printing |
 | 6 | Cycle bed through 50, 65, 80, 100 °C, and off | |
 | 7 | Cycle nozzle through 220, 240, 260, 280, 300 °C, and off | |

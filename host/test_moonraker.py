@@ -27,6 +27,8 @@ class MoonrakerTests(unittest.TestCase):
         self.queries = []
         self.scripts = []
         self.emergency_stops = []
+        self.klippy_state = "ready"
+        self.restarts = []
         fixture = self
         status = {
             "extruder": {"temperature": 219.7, "target": 220, "can_extrude": True},
@@ -58,9 +60,24 @@ class MoonrakerTests(unittest.TestCase):
                 if self.headers.get("X-Api-Key") != fixture.api_key:
                     self.reply(401, {})
                 elif self.path == "/moonraker/printer/info":
-                    self.reply(200, {"result": {"state": "ready", "app": "Kalico", "hostname": "test-printer"}})
+                    if fixture.klippy_state == "disconnected":
+                        self.reply(503, {})
+                    else:
+                        self.reply(200, {"result": {
+                            "state": fixture.klippy_state, "app": "Kalico", "hostname": "test-printer",
+                        }})
                 elif self.path == "/moonraker/printer/objects/list":
                     self.reply(200, {"result": {"objects": [*status, "z_tilt"]}})
+                elif self.path == "/moonraker/server/info":
+                    self.reply(200, {"result": {
+                        "klippy_connected": fixture.klippy_state != "disconnected",
+                        "klippy_state": fixture.klippy_state,
+                    }})
+                elif self.path == "/moonraker/machine/system_info":
+                    self.reply(200, {"result": {"system_info": {
+                        "instance_ids": {"klipper": "klipper-secondary"},
+                        "available_services": ["klipper", "klipper-secondary"],
+                    }}})
                 else:
                     self.reply(404, {})
 
@@ -70,12 +87,20 @@ class MoonrakerTests(unittest.TestCase):
                     self.reply(401, {})
                 elif self.path == "/moonraker/printer/objects/query":
                     fixture.queries.append(data["objects"])
-                    self.reply(200, {"result": {"status": {name: status[name] for name in data["objects"]}}})
+                    if fixture.klippy_state == "disconnected":
+                        self.reply(503, {})
+                    else:
+                        response = {name: status[name] for name in data["objects"]}
+                        response["webhooks"] = {"state": fixture.klippy_state}
+                        self.reply(200, {"result": {"status": response}})
                 elif self.path == "/moonraker/printer/gcode/script":
                     fixture.scripts.append(data["script"])
                     self.reply(200, {"result": "ok"})
                 elif self.path == "/moonraker/printer/emergency_stop":
                     fixture.emergency_stops.append(data)
+                    self.reply(200, {"result": "ok"})
+                elif self.path in ("/moonraker/printer/firmware_restart", "/moonraker/machine/services/restart"):
+                    fixture.restarts.append((self.path, data))
                     self.reply(200, {"result": "ok"})
                 else:
                     self.reply(404, {})
@@ -166,6 +191,63 @@ class MoonrakerTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(self.emergency_stops, [{}])
         self.assertEqual(self.scripts, [])
+
+    def test_hbb_tap_in_shutdown_restarts_firmware_and_hold_in_error_restarts_the_service(self):
+        client = MoonrakerClient(self.url, self.config, api_key=self.api_key, poll_period=0.05)
+        client.start()
+        self.addCleanup(client.close)
+        hbb = HbbController(BridgeController(client, None), NonResettingSerial(None, None, 115200),
+                            self.config.with_name("hbb.json"))
+
+        def gesture(*events):
+            now = time.monotonic()
+            hbb.receive("HBB1 READY", now)
+            hbb.receive("HBB1 4 press", now)
+            for event in events:
+                hbb.receive(f"HBB1 4 {event}", now)
+
+        def wait_for_message(message):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if hbb.snapshot()["message"] == f"Button 4: {message}":
+                    return
+                time.sleep(0.01)
+            self.fail(f"Unexpected HBB message: {hbb.snapshot()['message']}")
+
+        self.wait_for_snapshot(client, lambda snap: snap.connected)
+        self.klippy_state = "shutdown"
+        self.wait_for_snapshot(client, lambda snap: snap.klippy_state == "shutdown")
+        gesture("release")
+        wait_for_message("Firmware restart requested")
+
+        self.klippy_state = "error"
+        self.wait_for_snapshot(client, lambda snap: snap.klippy_state == "error")
+        gesture("hold", "release")
+        wait_for_message("Klipper service restart requested")
+        self.assertEqual(self.restarts, [
+            ("/moonraker/printer/firmware_restart", {}),
+            ("/moonraker/machine/services/restart", {"service": "klipper-secondary"}),
+        ])
+        self.assertEqual(self.emergency_stops, [])
+
+    def test_recovery_checks_current_state_and_can_restart_a_disconnected_klipper_service(self):
+        self.klippy_state = "shutdown"
+        client = MoonrakerClient(self.url, self.config, api_key=self.api_key, poll_period=0.05)
+        client.start()
+        self.addCleanup(client.close)
+        prior = self.wait_for_snapshot(client, lambda snap: snap.can_recover)
+
+        self.klippy_state = "ready"
+        self.assertEqual(client.recover_klipper(prior, restart_service=True),
+                         (False, "Klipper is ready. Recovery skipped."))
+        self.assertEqual(self.restarts, [])
+
+        self.klippy_state = "disconnected"
+        disconnected = self.wait_for_snapshot(client, lambda snap: snap.klippy_state == "disconnected")
+        self.assertEqual(client.recover_klipper(disconnected, restart_service=False),
+                         (False, "Klipper is disconnected. Hold to restart the service."))
+        self.assertEqual(client.recover_klipper(disconnected, restart_service=True), (True, ""))
+        self.assertEqual(self.restarts, [("/moonraker/machine/services/restart", {"service": "klipper-secondary"})])
 
     def test_studio_saves_and_masks_key_and_drops_it_on_url_change(self):
         client = MoonrakerClient(self.url, self.config, poll_period=0.05)

@@ -1467,7 +1467,7 @@ HTML_PAGE = r"""<!doctype html>
               <div class="hbb-row sub-meta"><span>Key</span><span>Press / tap</span><span>Hold · 0.75 s</span></div>
               <div id="hbbRows" class="hbb-bindings" style="margin:0;"></div>
             </div>
-            <div class="sub-meta">With a hold action assigned, tap runs on release. Emergency stop runs on press and has no hold action.</div>
+            <div class="sub-meta">With a hold action assigned, tap runs on release. The emergency stop key stops the printer on press. When Klipper is shut down or in error, tap for a firmware restart or hold to restart the Klipper service.</div>
             <div class="row hbb-actions" style="margin-top:12px;">
               <button type="button" class="xs ghost" id="btnHbbDefaults" disabled onclick="resetHbbDraft()">Load defaults</button>
               <button type="submit" class="xs primary" id="btnHbbSave" disabled>Save bindings</button>
@@ -1611,6 +1611,7 @@ function renderHbbBindings(bindings, actions) {
     const hold = row.querySelector(`#hbb-hold-${key}`);
     const updateHold = () => {
       hold.disabled = tap.value === 'emergency_stop';
+      hold.options[0].textContent = hold.disabled ? 'Restart service when down' : actions.none;
       if (hold.disabled) hold.value = 'none';
     };
     tap.addEventListener('change', updateHold);
@@ -1624,7 +1625,12 @@ function renderHbbBindings(bindings, actions) {
 function renderHbbStatus(state) {
   let status = state.connected ? 'HBB connected' : 'Waiting for HBB';
   if (!state.control_enabled) status += ' · Read-only';
-  else if (!state.printer_ready) status += ' · Printer offline';
+  else if (!state.printer_ready) status += {
+    shutdown: ' · Klipper shut down',
+    error: ' · Klipper error',
+    disconnected: ' · Klipper disconnected',
+    startup: ' · Klipper starting',
+  }[state.klippy_state] || ' · Printer offline';
   document.getElementById('hbbStatus').textContent = status;
   const message = document.getElementById('hbbMessage');
   const last = state.last_event;

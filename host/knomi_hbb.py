@@ -39,12 +39,22 @@ ACTIONS = {
     "cooldown": "Turn off heaters",
     "bed_mesh": "Calibrate bed mesh",
 }
+RECOVERY_ACTIONS = {
+    "firmware_restart": "Firmware restart requested",
+    "klipper_service_restart": "Klipper service restart requested",
+}
 
 
 @dataclass(frozen=True)
 class Binding:
     tap: str = "none"
     hold: str = "none"
+
+
+@dataclass(frozen=True)
+class ButtonPress:
+    held: bool = False
+    recovery: Optional[PrinterSnapshot] = None
 
 
 DEFAULT_BINDINGS = (
@@ -110,9 +120,10 @@ class HbbController:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="knomi-hbb", daemon=True)
         self._ready_until = 0.0
-        self._pressed: dict[int, str] = {}
+        self._pressed: dict[int, ButtonPress] = {}
         self._active: Optional[tuple[int, str]] = None
         self._stopping = False
+        self._recovering = False
         self._feedback: dict[int, tuple[str, float]] = {}
         self._last_event: Optional[dict] = None
         self._message = ""
@@ -138,10 +149,12 @@ class HbbController:
         now = time.monotonic()
         with self._lock:
             connected = now < self._ready_until
+            printer = self.controller.moonraker.snapshot()
             return {
                 "connected": connected,
                 "port": self.serial.active_port if connected else None,
-                "printer_ready": self.controller.moonraker.snapshot().connected,
+                "printer_ready": printer.connected,
+                "klippy_state": printer.klippy_state,
                 "control_enabled": self.controller.control_enabled,
                 "actions": ACTIONS,
                 "bindings": [asdict(binding) for binding in self._bindings],
@@ -210,23 +223,39 @@ class HbbController:
             binding = self._bindings[index]
             self._last_event = {"button": index + 1, "event": event}
             action = "none"
-            if event == "press" and index not in self._pressed:
-                self._pressed[index] = "pressed"
-                if binding.hold == "none":
-                    action = binding.tap
-            elif event == "hold" and self._pressed.get(index) == "pressed":
-                self._pressed[index] = "held"
-                action = binding.hold
+            snapshot = None
+            press = self._pressed.get(index)
+            if event == "press" and press is None:
+                if binding.tap == "emergency_stop":
+                    snapshot = self.controller.moonraker.snapshot()
+                    # A gesture that started as an emergency stop cannot become a restart.
+                    recovery = snapshot if snapshot.can_recover and self.controller.control_enabled else None
+                    self._pressed[index] = ButtonPress(recovery=recovery)
+                    if recovery is None:
+                        action = "emergency_stop"
+                else:
+                    self._pressed[index] = ButtonPress()
+                    if binding.hold == "none":
+                        action = binding.tap
+            elif event == "hold" and press is not None and not press.held:
+                snapshot = press.recovery
+                action = "klipper_service_restart" if snapshot is not None else binding.hold
+                # Kevin's cancel binding falls back to the tap action if already paused.
                 if action == "cancel" and print_state(self.controller.moonraker.snapshot()) != "printing":
-                    # Kevin's cancel binding falls back to the tap action on release.
-                    self._pressed[index] = "pressed"
                     action = "none"
-            elif event == "release" and self._pressed.pop(index, None) == "pressed" and binding.hold != "none":
-                action = binding.tap
+                else:
+                    self._pressed[index] = ButtonPress(held=True)
+            elif event == "release" and press is not None:
+                del self._pressed[index]
+                if not press.held and press.recovery is not None:
+                    snapshot = press.recovery
+                    action = "firmware_restart"
+                elif not press.held and binding.hold != "none":
+                    action = binding.tap
             if action != "none":
-                self._dispatch(index, action)
+                self._dispatch(index, action, snapshot)
 
-    def _dispatch(self, index: int, action: str) -> None:
+    def _dispatch(self, index: int, action: str, snapshot: Optional[PrinterSnapshot]) -> None:
         if not self.controller.control_enabled:
             self._message = "Printer control is read-only"
             return
@@ -234,12 +263,18 @@ class HbbController:
             if self._stopping:
                 return
             self._stopping = True
-        elif self._active or self._stopping:
+        elif action in RECOVERY_ACTIONS:
+            if self._recovering or self._stopping:
+                self._message = "An HBB stop or restart is already running"
+                return
+            self._recovering = True
+        elif self._active or self._stopping or self._recovering:
             self._message = "An HBB action is already running"
             return
         else:
             self._active = (index, action)
-        snapshot = self.controller.moonraker.snapshot()
+        if snapshot is None:
+            snapshot = self.controller.moonraker.snapshot()
         threading.Thread(target=self._execute, args=(index, action, snapshot), daemon=True).start()
 
     def _execute(self, index: int, action: str, snapshot: PrinterSnapshot) -> None:
@@ -247,7 +282,8 @@ class HbbController:
         message = "HBB action failed"
         try:
             ok, detail = self._send(action, snapshot)
-            message = f"Button {index + 1}: {detail or ACTIONS[action]}"
+            label = RECOVERY_ACTIONS.get(action) or ACTIONS[action]
+            message = f"Button {index + 1}: {detail or label}"
             if ok and action not in ("cancel", "retract", "emergency_stop"):
                 color = "ffff00" if action == "pause_resume" and print_state(snapshot) == "printing" else "00ff00"
             if not ok:
@@ -255,10 +291,12 @@ class HbbController:
         finally:
             with self._lock:
                 self._message = message
-                if action in ("extrude", "retract", "pause_resume", "cancel", "emergency_stop"):
+                if action in ("extrude", "retract", "pause_resume", "cancel", "emergency_stop") or action in RECOVERY_ACTIONS:
                     self._feedback[index] = (color, time.monotonic() + 1.0)
                 if action == "emergency_stop":
                     self._stopping = False
+                elif action in RECOVERY_ACTIONS:
+                    self._recovering = False
                 else:
                     self._active = None
 
@@ -268,6 +306,8 @@ class HbbController:
             return False, "Printer control is read-only"
         if action == "emergency_stop":
             return ctrl.moonraker.emergency_stop(snapshot)
+        if action in RECOVERY_ACTIONS:
+            return ctrl.moonraker.recover_klipper(snapshot, restart_service=action == "klipper_service_restart")
         if not snapshot.connected:
             return False, "Klipper is offline"
 
@@ -318,7 +358,8 @@ class HbbController:
                 feedback, deadline = self._feedback.get(index, ("", 0.0))
                 if now < deadline:
                     color = feedback
-                elif action == "emergency_stop" and self._stopping:
+                elif action == "emergency_stop" and (self._stopping or self._recovering
+                    or (snapshot.can_recover and self.controller.control_enabled)):
                     color = "ff0000"
                 elif action == "none" or not snapshot.connected or not self.controller.control_enabled:
                     color = "000000"

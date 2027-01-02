@@ -90,11 +90,30 @@ class HbbTests(unittest.TestCase):
         self.key(3, "press", "release")
         self.wait_for_message("HEAT NOZZLE FIRST")
         self.assertTrue(self.printer.scripts.empty())
-        self.key(6, "press")
+        self.key(6, "press", "release")
         self.assertEqual(self.printer.scripts.get(timeout=2), "M140 S80")
         self.wait_for_message("Cycle bed temperature")
-        self.key(7, "press")
+        self.key(7, "press", "release")
         self.assertEqual(self.printer.scripts.get(timeout=2), "M104 S0")
+
+    def test_temperature_button_holds_turn_off_only_the_selected_heater(self):
+        status = self.printer.state.status
+        self.printer.state = replace(self.printer.state, status={
+            **status, "extruder": {**status["extruder"], "target": 240},
+        })
+        for key, heater, cooldown, cycle in (
+            (6, "bed", "M140 S0", "M140 S80"),
+            (7, "nozzle", "M104 S0", "M104 S260"),
+        ):
+            with self.subTest(heater=heater):
+                self.key(key, "press", "hold")
+                self.assertEqual(self.printer.scripts.get(timeout=2), cooldown)
+                self.wait_for_message(f"Cool down {heater}")
+                self.key(key, "release")
+                self.assertTrue(self.printer.scripts.empty())
+                self.key(key, "press", "release")
+                self.assertEqual(self.printer.scripts.get(timeout=2), cycle)
+                self.wait_for_message(f"Cycle {heater} temperature")
 
     def test_pause_cancel_hold_resumes_when_already_paused(self):
         status = {**self.printer.state.status, "print_stats": {"state": "paused"}}

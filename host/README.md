@@ -56,6 +56,8 @@ Open **HBB** in the embedded Studio to change press and hold actions. Bindings a
 
 When Klipper reports a shutdown or error, tap the emergency stop key to request a firmware restart or hold it for 0.75 seconds to restart the Klipper service. Hold also works if Moonraker reports that the Klipper service is disconnected. Use a fresh press after the shutdown to recover.
 
+On the default temperature buttons, tap to cycle the target or hold to turn off that heater. For saved bindings, select **Cool down bed** or **Cool down nozzle** in the corresponding **Hold** dropdown.
+
 | Key | Press / tap | Hold |
 | --- | --- | --- |
 | 1 | Home X/Y | Home all axes |
@@ -63,8 +65,8 @@ When Klipper reports a shutdown or error, tap the emergency stop key to request 
 | 3 | Extrude 50 mm | Retract 50 mm |
 | 4 | Emergency stop, or firmware restart after shutdown or error | Restart the Klipper service when down |
 | 5 | Pause or resume | Cancel while printing |
-| 6 | Cycle bed through 50, 65, 80, 100 °C, and off | |
-| 7 | Cycle nozzle through 220, 240, 260, 280, 300 °C, and off | |
+| 6 | Cycle bed through 50, 65, 80, 100 °C, and off | Turn off the bed heater |
+| 7 | Cycle nozzle through 220, 240, 260, 280, 300 °C, and off | Turn off the nozzle heater |
 
 ## Testing
 

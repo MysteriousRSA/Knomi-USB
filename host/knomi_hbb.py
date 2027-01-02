@@ -36,6 +36,8 @@ ACTIONS = {
     "cancel": "Cancel while printing",
     "cycle_bed": "Cycle bed temperature",
     "cycle_nozzle": "Cycle nozzle temperature",
+    "cooldown_bed": "Cool down bed",
+    "cooldown_nozzle": "Cool down nozzle",
     "cooldown": "Turn off heaters",
     "bed_mesh": "Calibrate bed mesh",
 }
@@ -63,8 +65,8 @@ DEFAULT_BINDINGS = (
     Binding("extrude", "retract"),
     Binding("emergency_stop"),
     Binding("pause_resume", "cancel"),
-    Binding("cycle_bed"),
-    Binding("cycle_nozzle"),
+    Binding("cycle_bed", "cooldown_bed"),
+    Binding("cycle_nozzle", "cooldown_nozzle"),
 )
 
 
@@ -332,13 +334,17 @@ class HbbController:
                 request = {"act": "resume" if state == "paused" else "pause"}
             elif action == "cancel" and state != "printing":
                 return False, "No running print to cancel"
-            elif action in ("cycle_bed", "cycle_nozzle"):
-                heater, steps = ("heater_bed", BED_STEPS) if action == "cycle_bed" else ("extruder", NOZZLE_STEPS)
+            elif action in ("cycle_bed", "cycle_nozzle", "cooldown_bed", "cooldown_nozzle"):
+                if action in ("cycle_bed", "cooldown_bed"):
+                    heater, steps, command = "heater_bed", BED_STEPS, "M140"
+                else:
+                    heater, steps, command = "extruder", NOZZLE_STEPS, "M104"
                 if heater not in snapshot.status:
                     return False, "Heater is unavailable"
-                target = next_temperature(snapshot.status[heater].get("target") or 0, steps)
-                script = f"{'M140' if heater == 'heater_bed' else 'M104'} S{target}"
-                return ctrl.moonraker.send_gcode(script, snapshot)
+                target = 0
+                if action in ("cycle_bed", "cycle_nozzle"):
+                    target = next_temperature(snapshot.status[heater].get("target") or 0, steps)
+                return ctrl.moonraker.send_gcode(f"{command} S{target}", snapshot)
             script, _, error = ctrl.resolve_action(request, snapshot)
             if script is None:
                 return False, error
@@ -370,9 +376,9 @@ class HbbController:
                     color = "008000"
                 elif action == "pause_resume" and state == "paused":
                     color = "ffff00"
-                elif action == "cycle_bed":
+                elif action in ("cycle_bed", "cooldown_bed"):
                     color = heater_color(snapshot.status.get("heater_bed", {}), 45, 100)
-                elif action == "cycle_nozzle":
+                elif action in ("cycle_nozzle", "cooldown_nozzle"):
                     color = heater_color(snapshot.status.get("extruder", {}), 140, 270)
                 else:
                     color = idle

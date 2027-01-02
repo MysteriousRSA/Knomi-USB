@@ -15,7 +15,8 @@ Moonraker API bridge daemon (`knomi_usb_bridge.py`) with embedded **Stealth Stud
 
 - [`knomi_usb_bridge.py`](knomi_usb_bridge.py) — Linux/Windows bridge daemon with adaptive idle throttling, chamber & capability auto-detection, `_KNOMI_STATUS` support, allowlisted `@K1A` control, `.bin` updater, and embedded `:6969` Web UI
 - [`knomi_moonraker.py`](knomi_moonraker.py) — Moonraker HTTP client, printer object discovery, reconnect loop and connection settings
-- [`knomi_studio.py`](knomi_studio.py) — **Stealth Studio** Web UI (`Appearance`, `Display`, `GIFs`, `System`) with live 240×240 Display Twin, Primary/Secondary/Values/Background theme colors, Idle Dim/Sleep, preset sharing, and GIF pack installer
+- [`knomi_studio.py`](knomi_studio.py) — **Stealth Studio** Web UI (`Appearance`, `Display`, `GIFs`, `HBB`, `System`) with live 240×240 Display Twin, Primary/Secondary/Values/Background theme colors, Idle Dim/Sleep, preset sharing, and GIF pack installer
+- [`knomi_hbb.py`](knomi_hbb.py) — BTT HBB USB input, persistent button bindings, and printer status LEDs
 - [`knomi_gifs.py`](knomi_gifs.py) — USB-C GIF & config CLI + client library (supports `.gif` and LVGL `.c` arrays)
 - [`generate_default_gifs.py`](generate_default_gifs.py) — Pure-stdlib generator for `default_gifs/`
 - [`default_gifs/`](default_gifs/) — Lightweight default Stealth Visor GIF pack (5 slots, ~109 KB)
@@ -46,6 +47,22 @@ The bridge defaults to `http://127.0.0.1:7125`. In the embedded Studio, open **S
 Studio applies connection changes immediately and saves them in `moonraker.json` beside the bridge. This file contains the API key and is created with owner-only permissions on Linux. Studio's responses show only whether a key is saved. Keep Studio on a trusted network.
 
 For headless runs, set the initial URL with `--moonraker-url` and supply the key through `KNOMI_MOONRAKER_API_KEY` if needed. Saved settings take precedence. Use `--moonraker-config` to choose a different settings file.
+
+## BTT HBB
+
+Install the [HBB Fe firmware](../firmware/hbb/README.md), then plug it into the bridge host. Linux automatically discovers a single Stealth Studio HBB via `/dev/serial/by-id/`. Use `--hbb-port` to specify a port when more than one board is connected or when running the bridge on Windows.
+
+Open **HBB** in the embedded Studio to change press and hold actions. Bindings are saved in `hbb.json` beside the bridge. A button with a hold action runs its tap action on release if you let go before 0.75 seconds. The software emergency stop runs on press and requires the bridge and Moonraker connection. **System → Printer Control** governs HBB and display actions together.
+
+| Key | Press / tap | Hold |
+| --- | --- | --- |
+| 1 | Home X/Y | Home all axes |
+| 2 | Z tilt, homing first if needed | Disable motors |
+| 3 | Extrude 50 mm | Retract 50 mm |
+| 4 | Emergency stop | |
+| 5 | Pause or resume | Cancel while printing |
+| 6 | Cycle bed through 50, 65, 80, 100 °C, and off | |
+| 7 | Cycle nozzle through 220, 240, 260, 280, 300 °C, and off | |
 
 ## Testing
 

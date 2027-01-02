@@ -26,7 +26,8 @@ OBJECT_FIELDS: dict[str, Optional[list[str]]] = {
     "display_status": ["progress"],
     "virtual_sdcard": ["progress", "is_active"],
     "motion_report": ["live_velocity", "live_extruder_velocity"],
-    "toolhead": ["max_accel"],
+    "toolhead": ["max_accel", "homed_axes"],
+    "pause_resume": ["is_paused"],
     "fan": ["speed"],
     "webhooks": ["state"],
     "idle_timeout": ["state"],
@@ -204,9 +205,21 @@ class MoonrakerClient:
         current = self.snapshot()
         if snapshot.settings is not current.settings or not current.connected:
             return False, "KLIPPER OFFLINE"
+        return self._send_command(current.settings, "/printer/gcode/script", {"script": script}, timeout)
+
+    def emergency_stop(self, snapshot: PrinterSnapshot) -> tuple[bool, str]:
+        current = self.snapshot()
+        if snapshot.settings is not current.settings:
+            return False, "MOONRAKER CONNECTION CHANGED"
+        return self._send_command(current.settings, "/printer/emergency_stop", {}, 3.0)
+
+    @staticmethod
+    def _send_command(
+        settings: MoonrakerSettings, path: str, body: dict[str, Any], timeout: float,
+    ) -> tuple[bool, str]:
         try:
-            with closing(MoonrakerHTTP(current.settings, timeout)) as http:
-                if http.request("/printer/gcode/script", {"script": script}) != "ok":
+            with closing(MoonrakerHTTP(settings, timeout)) as http:
+                if http.request(path, body) != "ok":
                     return False, "INVALID MOONRAKER REPLY"
         except MoonrakerError as exc:
             return False, str(exc)
@@ -245,7 +258,8 @@ class MoonrakerClient:
                     objects = {name: fields for name, fields in OBJECT_FIELDS.items() if name in available}
                     if self.lite:
                         objects.pop("motion_report", None)
-                        objects.pop("toolhead", None)
+                        if "toolhead" in objects:
+                            objects["toolhead"] = ["homed_axes"]
                     if chamber:
                         objects[chamber] = ["temperature", "target"] if (
                             is_heater or chamber.startswith("temperature_fan ")

@@ -12,9 +12,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from knomi_hbb import HbbController
 from knomi_moonraker import MoonrakerClient
 from knomi_studio import EmbeddedBridgeBackend, make_handler_class
-from knomi_usb_bridge import BridgeController, build_telemetry_payload
+from knomi_usb_bridge import BridgeController, NonResettingSerial, build_telemetry_payload
 
 
 class MoonrakerTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class MoonrakerTests(unittest.TestCase):
         self.api_key = "test-key-private"
         self.queries = []
         self.scripts = []
+        self.emergency_stops = []
         fixture = self
         status = {
             "extruder": {"temperature": 219.7, "target": 220, "can_extrude": True},
@@ -72,6 +74,9 @@ class MoonrakerTests(unittest.TestCase):
                 elif self.path == "/moonraker/printer/gcode/script":
                     fixture.scripts.append(data["script"])
                     self.reply(200, {"result": "ok"})
+                elif self.path == "/moonraker/printer/emergency_stop":
+                    fixture.emergency_stops.append(data)
+                    self.reply(200, {"result": "ok"})
                 else:
                     self.reply(404, {})
 
@@ -101,7 +106,7 @@ class MoonrakerTests(unittest.TestCase):
         controller = BridgeController(client, None)
         first = self.wait_for_snapshot(client, lambda snap: snap.connected)
         self.assertNotIn("motion_report", self.queries[0])
-        self.assertNotIn("toolhead", self.queries[0])
+        self.assertEqual(self.queries[0]["toolhead"], ["homed_axes"])
         self.assertIsNone(self.queries[0]["gcode_macro _KNOMI_STATUS"])
         self.assertEqual(self.queries[0]["heater_generic chamber"], ["temperature", "target"])
         payload = build_telemetry_payload(first.status, 1, first.connected, chamber_obj=first.chamber_object)
@@ -123,6 +128,44 @@ class MoonrakerTests(unittest.TestCase):
         self.wait_for_snapshot(client, lambda snap: snap.connected)
         self.assertEqual(client.send_gcode("G28", first), (False, "KLIPPER OFFLINE"))
         self.assertEqual(self.scripts, ["Z_TILT_ADJUST"])
+
+    def test_hbb_bindings_save_and_emergency_stop_uses_the_dedicated_endpoint(self):
+        client = MoonrakerClient(self.url, self.config, api_key=self.api_key)
+        controller = BridgeController(client, None)
+        path = self.config.with_name("hbb.json")
+        hbb = HbbController(controller, NonResettingSerial(None, None, 115200), path)
+        controller.hbb = hbb
+        studio = self.serve(make_handler_class(EmbeddedBridgeBackend(controller)))
+
+        def api(body=None, content_type="application/json"):
+            data = None if body is None else json.dumps(body).encode()
+            request = Request(studio + "/api/hbb", data, {"Content-Type": content_type})
+            with urlopen(request, timeout=3) as response:
+                return json.load(response)
+
+        bindings = api()["bindings"]
+        self.assertEqual(bindings[3], {"tap": "emergency_stop", "hold": "none"})
+        bindings[0] = {"tap": "emergency_stop", "hold": "home"}
+        with self.assertRaises(HTTPError) as invalid:
+            api({"bindings": bindings})
+        self.assertEqual(invalid.exception.code, 400)
+        self.assertFalse(path.exists())
+        bindings[0]["hold"] = "none"
+        with self.assertRaises(HTTPError) as wrong_type:
+            api({"bindings": bindings}, "text/plain")
+        self.assertEqual(wrong_type.exception.code, 415)
+        self.assertEqual(api({"bindings": bindings})["bindings"], bindings)
+        reloaded = HbbController(controller, NonResettingSerial(None, None, 115200), path)
+        self.assertEqual(reloaded.snapshot()["bindings"], bindings)
+
+        now = time.monotonic()
+        hbb.receive("HBB1 READY", now)
+        hbb.receive("HBB1 1 press", now)
+        deadline = now + 3
+        while not self.emergency_stops and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(self.emergency_stops, [{}])
+        self.assertEqual(self.scripts, [])
 
     def test_studio_saves_and_masks_key_and_drops_it_on_url_change(self):
         client = MoonrakerClient(self.url, self.config, poll_period=0.05)

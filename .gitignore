@@ -19,6 +19,8 @@ backups/
 klippy.log
 presets.json
 moonraker.json
+hbb.json
+.hbb-*
 .moonraker-*
 *.local.*
 .env

@@ -701,6 +701,7 @@ class EmbeddedBridgeBackend:
         printer = self.ctrl.moonraker.snapshot()
         return {
             "embedded": True,
+            "has_hbb": getattr(self.ctrl, "hbb", None) is not None,
             "connected": bool(ser is not None and ser.is_open),
             "port": (ser.active_port if ser.is_open else ser.configured_port or ser.vid_pid) if ser else None,
             "heartbeat": self.ctrl.last_heartbeat,
@@ -722,6 +723,14 @@ class EmbeddedBridgeBackend:
                 "error": printer.error,
             },
         }
+
+    def hbb_state(self) -> dict[str, Any]:
+        return self.ctrl.hbb.snapshot()
+
+    def set_hbb(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(body, dict):
+            raise ValueError("Invalid HBB settings")
+        return self.ctrl.hbb.save(body.get("bindings"))
 
     def set_moonraker(self, body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(body, dict) or ("api_key" in body and not isinstance(body["api_key"], str)):
@@ -1002,6 +1011,12 @@ HTML_PAGE = r"""<!doctype html>
   .workspace { display: flex; flex-direction: column; gap: 14px; }
   .tab-pane { display: none; flex-direction: column; gap: 14px; }
   .tab-pane.active { display: flex; }
+  .hbb-bindings { display: grid; gap: 8px; margin: 12px 0; }
+  .hbb-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 8px; }
+  .hbb-row select { width: 100%; min-width: 0; }
+  .hbb-key { text-align: center; padding: 4px 0; border-radius: 6px; font-weight: 700; }
+  .hbb-key.active { background: var(--primary); color: var(--primary-fg); }
+  .hbb-actions { justify-content: flex-end; }
 
   /* 2x2 Color Cards */
   .color-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
@@ -1206,6 +1221,7 @@ HTML_PAGE = r"""<!doctype html>
         <button id="navAppearance" class="active" onclick="setStudioTab('appearance')">Appearance</button>
         <button id="navDisplay" onclick="setStudioTab('display')">Display</button>
         <button id="navGifs" onclick="setStudioTab('gifs')">GIFs</button>
+        <button id="navHbb" hidden onclick="setStudioTab('hbb')">HBB</button>
         <button id="navSystem" onclick="setStudioTab('system')">System</button>
       </div>
 
@@ -1439,7 +1455,27 @@ HTML_PAGE = r"""<!doctype html>
         </div>
       </div>
 
-      <!-- TAB 4: SYSTEM -->
+      <div id="paneHbb" class="tab-pane">
+        <div class="card">
+          <div class="row-between">
+            <div class="sec-title" style="margin:0;">HBB button bindings</div>
+            <div id="hbbStatus" class="sub-meta" role="status">Checking USB…</div>
+          </div>
+          <div id="hbbMessage" class="sub-meta" role="status" style="margin-top:8px;" hidden></div>
+          <form id="hbbForm" onsubmit="saveHbb(); return false;">
+            <div class="hbb-bindings">
+              <div class="hbb-row sub-meta"><span>Key</span><span>Press / tap</span><span>Hold · 0.75 s</span></div>
+              <div id="hbbRows" class="hbb-bindings" style="margin:0;"></div>
+            </div>
+            <div class="sub-meta">With a hold action assigned, tap runs on release. Emergency stop runs on press and has no hold action.</div>
+            <div class="row hbb-actions" style="margin-top:12px;">
+              <button type="button" class="xs ghost" id="btnHbbDefaults" disabled onclick="resetHbbDraft()">Load defaults</button>
+              <button type="submit" class="xs primary" id="btnHbbSave" disabled>Save bindings</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
       <div id="paneSystem" class="tab-pane">
         <div class="card" id="klipperBanner" style="display:none;">
           <div class="sec-title"><span>Moonraker Connection</span></div>
@@ -1461,7 +1497,7 @@ HTML_PAGE = r"""<!doctype html>
             </div>
           </form>
           <div class="field" style="border-top:1px solid rgba(30,37,52,.55); padding-top:12px;">
-            <label>Touch Printer Control<span class="field-sub">Allow screen buttons to home, preheat, extrude, and control prints</span></label>
+            <label>Printer Control<span class="field-sub">Allow the display and HBB to control the printer</span></label>
             <label class="switch"><input type="checkbox" id="chkControlEnabled" checked onchange="toggleControlMode(this.checked)" /><span></span></label>
           </div>
         </div>
@@ -1524,6 +1560,8 @@ let allPacks = [];
 let seenJobId = 0;
 let activeJobTimer = null;
 let moonrakerUrlInitialized = false;
+let hbbState = null;
+let hbbLoading = false;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -1541,6 +1579,98 @@ async function api(path, body) {
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
+}
+
+const hbbPositions = ['top left', 'top right', 'middle right', 'center', 'middle left', 'bottom left', 'bottom right'];
+
+function renderHbbBindings(bindings, actions) {
+  const rows = document.getElementById('hbbRows');
+  rows.replaceChildren();
+  bindings.forEach((binding, index) => {
+    const key = index + 1;
+    const row = document.createElement('div');
+    row.className = 'hbb-row';
+    const number = document.createElement('span');
+    number.className = 'hbb-key';
+    number.id = `hbbKey${key}`;
+    number.textContent = key;
+    number.title = hbbPositions[index];
+    row.append(number);
+    for (const [gesture, label] of [['tap', 'Press / tap'], ['hold', 'Hold']]) {
+      const select = document.createElement('select');
+      select.id = `hbb-${gesture}-${key}`;
+      select.setAttribute('aria-label', `Key ${key} (${hbbPositions[index]}) ${label}`);
+      for (const [action, name] of Object.entries(actions)) {
+        if (gesture === 'hold' && action === 'emergency_stop') continue;
+        select.add(new Option(name, action));
+      }
+      select.value = binding[gesture];
+      row.append(select);
+    }
+    const tap = row.querySelector(`#hbb-tap-${key}`);
+    const hold = row.querySelector(`#hbb-hold-${key}`);
+    const updateHold = () => {
+      hold.disabled = tap.value === 'emergency_stop';
+      if (hold.disabled) hold.value = 'none';
+    };
+    tap.addEventListener('change', updateHold);
+    updateHold();
+    rows.append(row);
+  });
+  document.getElementById('btnHbbSave').disabled = false;
+  document.getElementById('btnHbbDefaults').disabled = false;
+}
+
+function renderHbbStatus(state) {
+  let status = state.connected ? 'HBB connected' : 'Waiting for HBB';
+  if (!state.control_enabled) status += ' · Read-only';
+  else if (!state.printer_ready) status += ' · Printer offline';
+  document.getElementById('hbbStatus').textContent = status;
+  const message = document.getElementById('hbbMessage');
+  const last = state.last_event;
+  message.textContent = state.config_error || state.message || (last ? `Last input: key ${last.button} ${last.event}` : '');
+  message.hidden = !message.textContent;
+  document.querySelectorAll('.hbb-key').forEach(el => {
+    el.classList.toggle('active', state.connected && el.id === `hbbKey${last?.button}`);
+  });
+}
+
+async function pollHbb() {
+  if (hbbLoading) return;
+  hbbLoading = true;
+  try {
+    const state = await api('/api/hbb');
+    if (!hbbState) renderHbbBindings(state.bindings, state.actions);
+    hbbState = state;
+    renderHbbStatus(state);
+  } catch (e) {
+    document.getElementById('hbbStatus').textContent = e.message;
+  } finally {
+    hbbLoading = false;
+  }
+}
+
+function resetHbbDraft() {
+  renderHbbBindings(hbbState.defaults, hbbState.actions);
+  renderHbbStatus(hbbState);
+}
+
+async function saveHbb() {
+  const button = document.getElementById('btnHbbSave');
+  button.disabled = true;
+  const bindings = hbbPositions.map((_, index) => ({
+    tap: document.getElementById(`hbb-tap-${index + 1}`).value,
+    hold: document.getElementById(`hbb-hold-${index + 1}`).value,
+  }));
+  try {
+    hbbState = await api('/api/hbb', {bindings});
+    renderHbbStatus(hbbState);
+    toast('HBB bindings saved');
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function saveMoonraker() {
@@ -1633,12 +1763,14 @@ function setStudioTab(tab) {
     appearance: ['navAppearance', 'paneAppearance'],
     display: ['navDisplay', 'paneDisplay'],
     gifs: ['navGifs', 'paneGifs'],
+    hbb: ['navHbb', 'paneHbb'],
     system: ['navSystem', 'paneSystem'],
   };
   Object.entries(map).forEach(([k, [navId, paneId]]) => {
     document.getElementById(navId).classList.toggle('active', k === tab);
     document.getElementById(paneId).classList.toggle('active', k === tab);
   });
+  if (tab === 'hbb') pollHbb();
 }
 
 function setIdleMode(mode, markDirty = true) {
@@ -2340,6 +2472,7 @@ function showJobBanner(msg, state = 'running', pct = null) {
 function renderTelemetryOnly(s) {
   connected = !!s.connected;
   embedded = !!s.embedded;
+  document.getElementById('navHbb').hidden = !s.has_hbb;
   document.getElementById('connDot').className = 'dot' + (connected ? ' on' : '');
   document.getElementById('btnLiveKlipper').style.display = embedded ? 'inline-flex' : 'none';
 
@@ -2782,6 +2915,9 @@ gcode:`;
 })();
 setInterval(() => { if (!document.hidden) pollTelemetry(); }, 4000);
 setInterval(() => {
+  if (!document.hidden && document.getElementById('paneHbb').classList.contains('active')) pollHbb();
+}, 1000);
+setInterval(() => {
   if (document.hidden || simPage !== 0 || localGifUrl) return;
   const st = document.getElementById('simStateSel').value;
   if (st === 'standby' || st === 'paused' || st === 'complete' || st === 'error' || st === 'stale') {
@@ -2843,6 +2979,10 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
 
+            if route == "/api/hbb" and getattr(getattr(backend, "ctrl", None), "hbb", None) is not None:
+                self._send_json(HTTPStatus.OK, backend.hbb_state())
+                return
+
             if route == "/api/state":
                 try:
                     force = "force=1" in parsed.query
@@ -2894,6 +3034,15 @@ def make_handler_class(backend: Any) -> type[BaseHTTPRequestHandler]:
             try:
                 parsed_url = urllib.parse.urlparse(self.path)
                 route = parsed_url.path
+
+                if route == "/api/hbb" and getattr(getattr(backend, "ctrl", None), "hbb", None) is not None:
+                    if self.headers.get_content_type() != "application/json":
+                        self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Expected JSON bindings"})
+                        return
+                    if not 0 < int(self.headers.get("Content-Length", "0")) <= 4096:
+                        raise ValueError("Invalid HBB settings size")
+                    self._send_json(HTTPStatus.OK, backend.set_hbb(self._read_json()))
+                    return
 
                 if route == "/api/moonraker":
                     if not backend.embedded:

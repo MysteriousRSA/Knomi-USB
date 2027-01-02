@@ -1,0 +1,12 @@
+.program hbb_ws2812
+.side_set 1
+
+; 8 MHz PIO clock. Each bit is 10 clocks, with a 250 ns or 875 ns high pulse.
+.wrap_target
+bit:
+    out x, 1       side 0 [2]
+    jmp !x bit_zero side 1 [1]
+    jmp bit        side 1 [4]
+bit_zero:
+    nop            side 0 [4]
+.wrap

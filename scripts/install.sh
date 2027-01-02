@@ -150,7 +150,7 @@ MOONRAKER_URL="$(PYTHONPATH="$SRC_HOST_DIR" python3 -c \
   'from knomi_moonraker import normalize_url; import sys; print(normalize_url(sys.argv[1]))' "$MOONRAKER_URL")"
 echo "    Initial Moonraker URL: ${MOONRAKER_URL}"
 mkdir -p "${INSTALL_DIR}/default_gifs"
-for f in knomi_usb_bridge.py knomi_moonraker.py knomi_studio.py knomi_gifs.py generate_default_gifs.py test_bridge.py test_moonraker.py; do
+for f in knomi_usb_bridge.py knomi_moonraker.py knomi_studio.py knomi_hbb.py knomi_gifs.py generate_default_gifs.py test_bridge.py test_moonraker.py test_hbb.py; do
   if [[ -f "${SRC_HOST_DIR}/${f}" ]]; then
     cp -f "${SRC_HOST_DIR}/${f}" "${INSTALL_DIR}/"
   fi

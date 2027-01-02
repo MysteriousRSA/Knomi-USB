@@ -39,6 +39,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from knomi_hbb import HbbController
 from knomi_moonraker import DEFAULT_CONFIG_PATH, DEFAULT_MOONRAKER_URL, MoonrakerClient, PrinterSnapshot
 
 try:
@@ -465,10 +466,11 @@ def build_telemetry_payload(
 class NonResettingSerial:
     """Non-resetting serial link (pure stdlib termios on Linux, pyserial fallback on Windows)."""
 
-    def __init__(self, port: Optional[str], vid_pid: Optional[str], baud: int) -> None:
+    def __init__(self, port: Optional[str], vid_pid: Optional[str], baud: int, *, device_name: str = "KNOMI") -> None:
         self.configured_port = port
         self.vid_pid = vid_pid
         self.baud = baud
+        self.device_name = device_name
         self.active_port: Optional[str] = None
         self._fd: Optional[int] = None
         self._pyser: Any = None
@@ -613,7 +615,7 @@ class NonResettingSerial:
                 self._open_pyserial(port)
             self.active_port = port
             self._backoff = 0.5
-            LOG.info("Opened KNOMI serial port %s @ %d baud (non-resetting)", port, self.baud)
+            LOG.info("Opened %s serial port %s @ %d baud (non-resetting)", self.device_name, port, self.baud)
             return True
         except Exception as exc:
             LOG.warning("Failed to open serial port %s (%s); retrying in %.1fs", port, exc, self._backoff)
@@ -693,6 +695,7 @@ class BridgeController:
     def __init__(self, moonraker: MoonrakerClient, ser: Optional[NonResettingSerial], allow_control: bool = True) -> None:
         self.moonraker = moonraker
         self.ser = ser
+        self.hbb: Optional[HbbController] = None
         self.control_enabled = bool(allow_control)
         self.serial_lock = threading.RLock()
         self.last_heartbeat: Optional[dict[str, Any]] = None
@@ -743,7 +746,7 @@ class BridgeController:
 
     def set_control_enabled(self, enabled: bool) -> dict[str, Any]:
         self.control_enabled = bool(enabled)
-        LOG.info("Touch printer control %s", "ENABLED" if self.control_enabled else "DISABLED (read-only)")
+        LOG.info("Printer control %s", "ENABLED" if self.control_enabled else "DISABLED (read-only)")
         return {"ok": 1, "control_enabled": self.control_enabled, "capabilities": self.get_capabilities()}
 
     def _send_action_reply(self, req_id: int, ok: bool, msg: str = "", err: str = "") -> None:
@@ -759,11 +762,15 @@ class BridgeController:
             if self.ser.is_open:
                 self.ser.write_frame(frame)
 
+    def resolve_action(
+        self, action_obj: dict[str, Any], snapshot: PrinterSnapshot,
+    ) -> tuple[Optional[str], str, str]:
+        return resolve_printer_action(action_obj, self.get_capabilities(snapshot), self.control_enabled)
+
     def execute_action(self, action_obj: dict[str, Any], notify_display: bool = False) -> dict[str, Any]:
         req_id = int(action_obj.get("id") or 0)
         snapshot = self.moonraker.snapshot()
-        caps = self.get_capabilities(snapshot)
-        script, ok_msg, err_msg = resolve_printer_action(action_obj, caps, self.control_enabled)
+        script, ok_msg, err_msg = self.resolve_action(action_obj, snapshot)
         if script is None:
             LOG.warning("Rejected printer action %s: %s", action_obj, err_msg)
             if notify_display:
@@ -1336,6 +1343,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     # Let existing service definitions start until their obsolete socket argument is removed.
     parser.add_argument("--socket", help=argparse.SUPPRESS)
     parser.add_argument("--serial-port", default=None, help="Serial device path (e.g. /dev/serial/by-path/... or COM7)")
+    parser.add_argument("--hbb-port", default=None, help="HBB serial path (Linux auto-detects one Stealth Studio HBB)")
     parser.add_argument(
         "--serial-vid-pid",
         default="1a86:7522",
@@ -1441,6 +1449,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     ser = None if args.dry_run else NonResettingSerial(args.serial_port, args.serial_vid_pid, args.baud)
     ctrl = BridgeController(moonraker, ser, allow_control=not args.read_only)
+    if not args.dry_run:
+        hbb_serial = NonResettingSerial(args.hbb_port, None, 115200, device_name="HBB")
+        ctrl.hbb = HbbController(ctrl, hbb_serial)
 
     web_server = None
     studio_host_url: Optional[str] = None
@@ -1461,6 +1472,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     last_snapshot = moonraker.snapshot()
 
     moonraker.start()
+    if ctrl.hbb is not None:
+        ctrl.hbb.start()
     try:
         while not stop_requested:
             now = time.monotonic()
@@ -1577,6 +1590,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 else:
                     next_tx = now + active_period
     finally:
+        if ctrl.hbb is not None:
+            ctrl.hbb.close()
         if web_server is not None:
             try:
                 web_server.server_close()
